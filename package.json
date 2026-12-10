@@ -1,0 +1,29 @@
+{
+  "name": "xhs-lixiang",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "个人使用的小红书理想车主写作助手",
+  "scripts": {
+    "dev": "next dev --hostname 127.0.0.1 --port 3217",
+    "build": "next build",
+    "start": "next start --hostname 127.0.0.1 --port 3217",
+    "typecheck": "next typegen && tsc --noEmit",
+    "test:images": "node --test tests/image-records.test.mjs"
+  },
+  "engines": {
+    "node": ">=24 <25",
+    "npm": ">=11 <12"
+  },
+  "dependencies": {
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "typescript": "5.9.3"
+  }
+}
