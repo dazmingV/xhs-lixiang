@@ -65,6 +65,8 @@ npm start
 
 ## 相关文档
 
+- [G01：真实参考图与自然语言图片创作开发方案](docs/plans/2026-12-11-g01-image-creation.md)：已确认的下一阶段，按文档先提交、随后开发；不代表当前网页已实现。
+- [2025 款 L6 Max 白色外观、棕色内饰参考资料](docs/product/li-l6-2025-max-reference.md)：已核对的车型信息、真实图片与来源，供后续生成使用；尚未接入网页。
 - [项目进度与验证](ROADMAP.md)
 - [MVP 产品架构设计](docs/architecture.md)
 - [项目协作规范](AGENTS.md)
