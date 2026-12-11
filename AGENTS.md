@@ -7,7 +7,8 @@
 ## 核心目录
 
 - `src/app/`：页面、样式与服务端路由。
-- `src/lib/`：共享的图片记录类型。
+- `src/lib/`：图片记录、场景提示词、本地主体分离与合成、魔搭调用和任务存储。
+- `scripts/`：本地抠图模型的安装与校验。
 - `docs/`：现行产品与架构文档。
 - `workflows/`：项目专属的创作流程、内容规则与开发验收约定。
 - `data/`：私人作品目录；图片记录独立保存在 `data/works/<id>/`，不入 Git，不放入公开静态目录。
@@ -29,7 +30,9 @@
 ## 工程约定
 
 - 使用 npm 与 `package-lock.json`，沿用 App Router 和原生 CSS，按需添加依赖。
-- 首版保持单人、单机、本地存储；已保存图片记录可读取与下载，网页模型调用与图文作品整合尚待开发。
+- 首版保持单人、单机、本地存储；网页支持主体分离、单张背景生成与合成，文案和图文作品整合尚待开发。
+- 抠图模型通过 `npm run setup:matting` 安装至 `data/models/`；使用 `onnxruntime-web` 单线程 WASM，避免本机 x64 环境缺少原生推理二进制。照片不发给魔搭，背景接口只接收文字。
+- 背景实际提交提示词与跨平台复刻指令分别记录。生成锁避免重复提交；结果未知不自动重发，继续查询只针对原任务。
 - 开发与生产预览默认监听 `127.0.0.1:3217`。
 - 页面只呈现真实实现的状态；初始化页面不代表生成能力已经可用。
 - `next.config.ts` 关闭框架自动追加 Agent 规则与升级指令，避免启动服务改写本文件。
@@ -45,9 +48,11 @@
 
 ```bash
 npm ci
+npm run setup:matting
 npm run dev
 npm run typecheck
 npm run test:images
+npm run test:remix
 npm run build
 npm start
 ```

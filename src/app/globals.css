@@ -115,6 +115,31 @@ h1 {
   align-items: start;
 }
 
+.remix-setup {
+  padding: 24px;
+  margin-bottom: 24px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.field { display: flex; flex-direction: column; gap: 8px; font-size: 14px; margin: 16px 0; }
+.field input, .field select, .field textarea { min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); color: var(--text); font: inherit; }
+.field textarea { resize: vertical; }
+.scene-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.auto-scene { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.prepare-actions, .image-tabs { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 16px 0; }
+.plain-button { border: 1px solid var(--border); padding: 8px 12px; border-radius: 8px; background: var(--surface); color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; }
+.plain-button[aria-pressed="true"] { background: var(--soft); border-color: var(--accent); }
+.source-picker { position: relative; display: table; margin: 16px auto; touch-action: none; }
+.source-picker img { display: block; width: auto; max-width: 100%; max-height: 320px; height: auto; cursor: crosshair; user-select: none; }
+.subject-box { position: absolute; border: 2px solid var(--accent); background: #285c4920; pointer-events: none; }
+.form-feedback, .job-status { font-size: 14px; line-height: 1.8; color: var(--accent); }
+.job-status { padding: 14px; margin-bottom: 18px; border-radius: 8px; background: var(--soft); }
+.job-status p { margin: 0 0 8px; }
+.portable-prompt { margin: 18px 0; font-size: 13px; color: var(--muted); }
+.portable-prompt summary { margin-bottom: 10px; cursor: pointer; }
+
 .image-panel,
 .prompt-panel {
   min-width: 0;
@@ -331,7 +356,8 @@ button:disabled {
   }
 
   .image-panel,
-  .prompt-panel {
+  .prompt-panel,
+  .remix-setup {
     padding: 18px;
   }
 

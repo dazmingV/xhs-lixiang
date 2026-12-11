@@ -1,6 +1,7 @@
 import { lstat, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import type { ImageRecord } from "@/lib/image-record";
+import { publicRemix } from "../../../lib/image-record.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -49,6 +50,7 @@ async function readRecord(id: string): Promise<ImageRecord> {
     height: record.height,
     parameters: { size: record.parameters.size, quality: record.parameters.quality },
     referenceImages: record.referenceImages,
+    ...(record.remix ? { remix: publicRemix(record.remix) } : {}),
   };
 }
 
@@ -60,6 +62,9 @@ export async function GET(request: Request): Promise<Response> {
   const query = new URL(request.url).searchParams;
   const id = query.get("id");
   const wantsFile = query.get("file") === "1";
+  const variant = query.get("variant") ?? "result";
+  const files: Record<string, string> = { result: "image.png", source: "source.png", foreground: "foreground.png", mask: "mask.png", background: "background.png" };
+  if (!Object.hasOwn(files, variant)) return json({ error: "图片类型无效。" }, 400);
   if ((id !== null && !validId.test(id)) || (wantsFile && !id)) {
     return json({ error: "图片记录编号无效。" }, 400);
   }
@@ -68,7 +73,7 @@ export async function GET(request: Request): Promise<Response> {
     if (id) {
       const record = await readRecord(id);
       if (!wantsFile) return json({ record });
-      const imagePath = path.join(root, id, "image.png");
+      const imagePath = path.join(root, id, files[variant]);
       const info = await lstat(imagePath);
       if (!info.isFile() || info.isSymbolicLink() || info.size > 30 * 1024 * 1024) {
         throw new Error("Invalid image file");
@@ -84,7 +89,7 @@ export async function GET(request: Request): Promise<Response> {
         headers: {
           ...privateHeaders,
           "Content-Type": "image/png",
-          "Content-Disposition": `${query.get("download") === "1" ? "attachment" : "inline"}; filename="${id}.png"`,
+          "Content-Disposition": `${query.get("download") === "1" ? "attachment" : "inline"}; filename="${id}${variant === "result" ? "" : "-" + variant}.png"`,
         },
       });
     }

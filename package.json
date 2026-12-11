@@ -9,7 +9,9 @@
     "build": "next build",
     "start": "next start --hostname 127.0.0.1 --port 3217",
     "typecheck": "next typegen && tsc --noEmit",
-    "test:images": "node --test tests/image-records.test.mjs"
+    "test:images": "node --test tests/image-records.test.mjs",
+    "test:remix": "node --test tests/scene-remix.test.mjs",
+    "setup:matting": "node scripts/setup-matting.mjs"
   },
   "engines": {
     "node": ">=24 <25",
@@ -17,8 +19,10 @@
   },
   "dependencies": {
     "next": "16.5.1",
+    "onnxruntime-web": "1.31.1",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "sharp": "0.35.6"
   },
   "devDependencies": {
     "@types/node": "24.19.5",
