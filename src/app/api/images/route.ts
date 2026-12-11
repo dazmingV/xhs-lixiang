@@ -1,7 +1,8 @@
-import { lstat, readFile, readdir } from "node:fs/promises";
+import { lstat, readFile, readdir, mkdir, writeFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import type { ImageRecord } from "@/lib/image-record";
-import { publicRemix } from "../../../lib/image-record.ts";
+import { publicRemix, publicCreation } from "../../../lib/image-record.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,6 +41,8 @@ async function readRecord(id: string): Promise<ImageRecord> {
   }
   const record: unknown = JSON.parse(await readFile(recordPath, "utf8"));
   if (!isRecord(record, id)) throw new Error("Invalid image record");
+  if (record.reused && (!validId.test(record.reused.sourceId) || typeof record.reused.description !== "string"
+    || !record.reused.description.trim() || record.reused.description.length > 2000)) throw new Error("Invalid reuse metadata");
   // Return only public record fields, never arbitrary metadata or credentials.
   return {
     id: record.id,
@@ -50,7 +53,9 @@ async function readRecord(id: string): Promise<ImageRecord> {
     height: record.height,
     parameters: { size: record.parameters.size, quality: record.parameters.quality },
     referenceImages: record.referenceImages,
+    ...(record.reused ? { reused: { sourceId: record.reused.sourceId, description: record.reused.description } } : {}),
     ...(record.remix ? { remix: publicRemix(record.remix) } : {}),
+    ...(record.creation ? { creation: publicCreation(record.creation) } : {}),
   };
 }
 
@@ -63,6 +68,8 @@ export async function GET(request: Request): Promise<Response> {
   const id = query.get("id");
   const wantsFile = query.get("file") === "1";
   const variant = query.get("variant") ?? "result";
+  const referenceIndex = query.get("reference");
+  if (referenceIndex !== null && (!/^[0-2]$/.test(referenceIndex) || !id || !wantsFile)) return json({ error: "参考图片编号无效。" }, 400);
   const files: Record<string, string> = { result: "image.png", source: "source.png", foreground: "foreground.png", mask: "mask.png", background: "background.png" };
   if (!Object.hasOwn(files, variant)) return json({ error: "图片类型无效。" }, 400);
   if ((id !== null && !validId.test(id)) || (wantsFile && !id)) {
@@ -73,7 +80,9 @@ export async function GET(request: Request): Promise<Response> {
     if (id) {
       const record = await readRecord(id);
       if (!wantsFile) return json({ record });
-      const imagePath = path.join(root, id, files[variant]);
+      const reference = referenceIndex !== null ? record.creation?.references[Number(referenceIndex)] : undefined;
+      if (referenceIndex !== null && !reference) return json({ error: "参考图片不存在。" }, 404);
+      const imagePath = path.join(root, id, reference?.file ?? files[variant]);
       const info = await lstat(imagePath);
       if (!info.isFile() || info.isSymbolicLink() || info.size > 30 * 1024 * 1024) {
         throw new Error("Invalid image file");
@@ -82,14 +91,14 @@ export async function GET(request: Request): Promise<Response> {
       if (bytes.length < 24 || !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
         throw new Error("Invalid PNG image");
       }
-      if (bytes.readUInt32BE(16) !== record.width || bytes.readUInt32BE(20) !== record.height) {
+      if (bytes.readUInt32BE(16) !== (reference?.width ?? record.width) || bytes.readUInt32BE(20) !== (reference?.height ?? record.height)) {
         throw new Error("Image dimensions do not match record");
       }
       return new Response(new Uint8Array(bytes), {
         headers: {
           ...privateHeaders,
           "Content-Type": "image/png",
-          "Content-Disposition": `${query.get("download") === "1" ? "attachment" : "inline"}; filename="${id}${variant === "result" ? "" : "-" + variant}.png"`,
+          "Content-Disposition": `${query.get("download") === "1" ? "attachment" : "inline"}; filename="${id}${reference ? "-reference-" + referenceIndex : variant === "result" ? "" : "-" + variant}.png"`,
         },
       });
     }
@@ -109,5 +118,54 @@ export async function GET(request: Request): Promise<Response> {
   } catch (error) {
     if (missing(error)) return json({ error: "图片记录或文件不存在。" }, 404);
     return json({ error: "图片记录读取失败，请检查本地作品文件。" }, 500);
+  }
+}
+
+// Save a new local version from completed image bytes; no model request is made.
+export async function POST(request: Request): Promise<Response> {
+  const url = new URL(request.url), host = request.headers.get("host") ?? url.host, origin = request.headers.get("origin");
+  if (origin && (!/^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(host) || origin !== `${url.protocol}//${host}`)) return json({ error: "不接受其他站点发起的保存请求。" }, 403);
+  if (!request.headers.get("content-type")?.startsWith("application/json")) return json({ error: "请使用 JSON 提交保存内容。" }, 400);
+  if (Number(request.headers.get("content-length")) > 16384) return json({ error: "保存内容过大。" }, 413);
+  let data: { id: string; sourceId: string; description: string };
+  try { data = JSON.parse(await request.text()); } catch { return json({ error: "JSON 格式无效。" }, 400); }
+  if (!data || !validId.test(data.id) || !validId.test(data.sourceId) || data.id === data.sourceId
+    || typeof data.description !== "string" || !data.description.trim() || data.description.length > 2000) return json({ error: "请选择已有图片，并填写 1 至 2000 字的作品说明。" }, 400);
+  const description = data.description.trim();
+  async function existing() {
+    const saved = await readRecord(data.id);
+    return saved.reused?.sourceId === data.sourceId && saved.reused?.description === description
+      ? json({ record: saved }) : json({ error: "该保存编号已用于其他内容，请新建作品。" }, 409);
+  }
+  let staging: string | undefined;
+  try {
+    try { return await existing(); } catch (error) { if (!missing(error)) throw error; }
+    const source = await readRecord(data.sourceId);
+    if ((source.remix && source.remix.status !== "SUCCEED") || (source.creation && source.creation.status !== "SUCCEED")) return json({ error: "只能沿用已完成的图片。" }, 409);
+    staging = path.join(process.cwd(), "data", "reuse-staging", randomUUID());
+    await mkdir(staging, { recursive: true });
+    for (const variant of ["result", ...(source.remix ? ["source", "foreground", "mask", "background"] : [])]) {
+      const image = await GET(new Request(`${url.origin}/api/images?id=${source.id}&file=1&variant=${variant}`));
+      if (!image.ok) {
+        if (variant !== "result" && image.status === 404) continue;
+        return json({ error: "来源图片缺失或无法读取，未保存新作品。" }, image.status);
+      }
+      const file = ({ result: "image", source: "source", foreground: "foreground", mask: "mask", background: "background" } as Record<string, string>)[variant];
+      await writeFile(path.join(staging, `${file}.png`), new Uint8Array(await image.arrayBuffer()), { flag: "wx" });
+    }
+    for (const [index, reference] of (source.creation?.references ?? []).entries()) {
+      const image = await GET(new Request(`${url.origin}/api/images?id=${source.id}&file=1&reference=${index}`));
+      if (!image.ok) return json({ error: "来源参考图无法读取，未保存新作品。" }, image.status);
+      await writeFile(path.join(staging, reference.file), new Uint8Array(await image.arrayBuffer()), { flag: "wx" });
+    }
+    const saved: ImageRecord = { ...source, id: data.id, createdAt: new Date().toISOString(), reused: { sourceId: source.id, description } };
+    await writeFile(path.join(staging, "record.json"), JSON.stringify(saved, null, 2) + "\n", { flag: "wx" });
+    try { await rename(staging, path.join(root, saved.id)); }
+    catch (error) { if (error instanceof Error && "code" in error && ["EEXIST", "ENOTEMPTY"].includes(String(error.code))) return await existing(); throw error; }
+    return json({ record: saved }, 201);
+  } catch (error) {
+    return missing(error) ? json({ error: "来源图片或记录不存在。" }, 404) : json({ error: "保存未完成，原有图片未改动。" }, 500);
+  } finally {
+    if (staging) await rm(staging, { recursive: true, force: true });
   }
 }

@@ -10,6 +10,7 @@
     "start": "next start --hostname 127.0.0.1 --port 3217",
     "typecheck": "next typegen && tsc --noEmit",
     "test:images": "node --test tests/image-records.test.mjs",
+    "test:reuse": "node --test tests/image-reuse.test.mjs",
     "test:remix": "node --test tests/scene-remix.test.mjs",
     "setup:matting": "node scripts/setup-matting.mjs"
   },

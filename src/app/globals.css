@@ -367,3 +367,5 @@ button:disabled {
     margin-top: 16px;
   }
 }
+
+.reference-preview { display: block; max-width: 100%; width: auto; height: auto; max-height: 180px; border-radius: 8px; }

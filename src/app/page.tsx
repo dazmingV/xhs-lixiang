@@ -14,13 +14,13 @@ export default function Home() {
       <main>
         <section className="intro" aria-labelledby="page-title">
           <p className="eyebrow">用车日常 · 灵感随行</p>
-          <h1 id="page-title">同一辆车，换一种氛围。</h1>
+          <h1 id="page-title">从一个想法，到一张图片。</h1>
           <p className="intro-description">
-            上传照片，保留车辆主体，换个时间与地点。图片与完整提示词一起保存。
+            描述你想要的画面，参考图可选。也可以沿用已有图片，另存一份作品。
           </p>
           <div className="status">
             <span className="status-dot" aria-hidden="true" />
-            先检查主体，再生成换景背景
+            图片与对应提示词一起保存在本机
           </div>
         </section>
 
@@ -29,7 +29,7 @@ export default function Home() {
 
       <footer className="site-footer">
         <span>xhs-lixiang</span>
-        <p>支持主体换景、原图对比与提示词复制。文案创作功能待接入。</p>
+        <p>支持历史图片另存、提示词复制与下载。文案创作功能待接入。</p>
       </footer>
     </div>
   );
