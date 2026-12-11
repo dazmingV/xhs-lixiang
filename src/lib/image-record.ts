@@ -6,7 +6,7 @@ export type CreationReference = {
 export type ImageCreation = {
   status: "PREPARING" | "PREPARED" | "SUBMITTING" | "PENDING" | "SUCCEED" | "FAILED" | "UNKNOWN";
   description: string; uploaded: boolean; references: CreationReference[]; inputHash: string;
-  view?: string; taskId?: string; error?: string; submittedAt?: string;
+  view?: string; taskId?: string; error?: string; submittedAt?: string; regeneratedFrom?: string;
 };
 
 export type ImageRecord = {
@@ -42,7 +42,8 @@ export function publicCreation(value: unknown): ImageCreation | undefined {
     || typeof data.description !== "string" || data.description.length > 2000 || typeof data.uploaded !== "boolean"
     || typeof data.inputHash !== "string" || !/^[a-f0-9]{64}$/.test(data.inputHash)
     || !Array.isArray(data.references) || data.references.length > 3
-    || (data.taskId !== undefined && !/^[A-Za-z0-9_-]{1,100}$/.test(data.taskId))) throw new Error("Invalid creation metadata");
+    || (data.taskId !== undefined && !/^[A-Za-z0-9_-]{1,100}$/.test(data.taskId))
+    || (data.regeneratedFrom !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data.regeneratedFrom))) throw new Error("Invalid creation metadata");
   const references = data.references.map((item, index) => {
     if (!item || item.file !== `reference-${index}.png` || typeof item.label !== "string" || typeof item.notes !== "string"
       || typeof item.view !== "string" || !["upload", "catalog", "web-search"].includes(item.source)
@@ -54,7 +55,8 @@ export function publicCreation(value: unknown): ImageCreation | undefined {
   });
   return { status: data.status, description: data.description, uploaded: data.uploaded, inputHash: data.inputHash, references,
     ...(typeof data.view === "string" ? { view: data.view } : {}), ...(data.taskId ? { taskId: data.taskId } : {}),
-    ...(typeof data.error === "string" ? { error: data.error } : {}), ...(typeof data.submittedAt === "string" ? { submittedAt: data.submittedAt } : {}) };
+    ...(typeof data.error === "string" ? { error: data.error } : {}), ...(typeof data.submittedAt === "string" ? { submittedAt: data.submittedAt } : {}),
+    ...(data.regeneratedFrom ? { regeneratedFrom: data.regeneratedFrom } : {}) };
 }
 
 export function publicRemix(value: unknown): ImageRecord["remix"] {

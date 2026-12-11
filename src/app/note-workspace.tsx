@@ -1,0 +1,736 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import type { ImageRecord } from "@/lib/image-record";
+import type { NoteRecord, NoteReviseScope } from "@/lib/note-record";
+import { formatCopyableNote } from "@/lib/note-typography";
+import { defaultVehicle } from "@/lib/vehicle-profile";
+import type { ProviderStatus } from "./creation-form";
+
+const SELECTED_NOTE_KEY = "xhs_lixiang_selected_note_v1";
+
+const SOURCE_LABEL: Record<string, string> = {
+  generate: "首次生成",
+  revise: "自然语言改稿",
+  manual: "手动编辑",
+};
+
+const SCOPE_LABEL: Record<NoteReviseScope, string> = {
+  all: "全篇微调",
+  body: "仅改正文",
+  title: "仅改标题",
+  topics: "仅改话题",
+  imageIdea: "仅改配图方案",
+};
+
+function parseTopicsInput(raw: string): string[] {
+  return raw
+    .split(/[\s,，、]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function isCompletedImage(record: ImageRecord): boolean {
+  return (!record.creation || record.creation.status === "SUCCEED") && (!record.remix || record.remix.status === "SUCCEED");
+}
+
+export default function NoteWorkspace({
+  onSendImageIdea,
+  onInspectImage,
+}: {
+  onSendImageIdea: (idea: string) => void;
+  onInspectImage: (imageId: string) => void;
+}) {
+  const [notes, setNotes] = useState<NoteRecord[]>([]);
+  const [images, setImages] = useState<ImageRecord[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [provider, setProvider] = useState<ProviderStatus>({
+    state: "loading",
+    note: "正在检查服务端文本模型配置……",
+  });
+
+  // Input form state
+  const [topic, setTopic] = useState("");
+  const [feelings, setFeelings] = useState("");
+  const [vehicle, setVehicle] = useState(defaultVehicle);
+  const [style, setStyle] = useState("自然口语、有真实细节、不要广告腔");
+  const [generating, setGenerating] = useState(false);
+  const [formMessage, setFormMessage] = useState("");
+  const [formError, setFormError] = useState(false);
+
+  // Editor state synced with current adopted version
+  const [titles, setTitles] = useState<string[]>(["", "", ""]);
+  const [selectedTitleIndex, setSelectedTitleIndex] = useState(0);
+  const [body, setBody] = useState("");
+  const [topicsText, setTopicsText] = useState("");
+  const [imageIdea, setImageIdea] = useState("");
+  const [dirty, setDirty] = useState(false);
+
+  // Image link & export state
+  const [chosenImageId, setChosenImageId] = useState("");
+  const [linking, setLinking] = useState(false);
+  const [linkMessage, setLinkMessage] = useState("");
+  const [linkError, setLinkError] = useState(false);
+
+  // Revise & action state
+  const [reviseScope, setReviseScope] = useState<NoteReviseScope>("body");
+  const [reviseInstruction, setReviseInstruction] = useState("");
+  const [acting, setActing] = useState(false);
+  const [editorMessage, setEditorMessage] = useState("");
+  const [editorError, setEditorError] = useState(false);
+  const [copyMessage, setCopyMessage] = useState("");
+
+  const selected = notes.find((item) => item.id === selectedId) ?? null;
+  const adopted = selected?.versions.find((v) => v.id === selected.adoptedVersionId) ?? selected?.versions.at(-1) ?? null;
+  const completedImages = images.filter(isCompletedImage);
+  const linkedImage = selected?.imageWorkId ? completedImages.find((img) => img.id === selected.imageWorkId) ?? null : null;
+  const activeChosenImageId = chosenImageId && completedImages.some((img) => img.id === chosenImageId)
+    ? chosenImageId
+    : (selected?.imageWorkId && completedImages.some((img) => img.id === selected.imageWorkId)
+      ? selected.imageWorkId
+      : completedImages[0]?.id ?? "");
+
+  function syncEditorFromNote(record: NoteRecord | null) {
+    const ver = record?.versions.find((v) => v.id === record.adoptedVersionId) ?? record?.versions.at(-1);
+    if (!ver) {
+      setTitles(["", "", ""]);
+      setSelectedTitleIndex(0);
+      setBody("");
+      setTopicsText("");
+      setImageIdea("");
+      setDirty(false);
+      setChosenImageId("");
+      return;
+    }
+    setTitles([...ver.titles]);
+    setSelectedTitleIndex(ver.selectedTitleIndex);
+    setBody(ver.body);
+    setTopicsText(ver.topics.join(" "));
+    setImageIdea(ver.imageIdea);
+    setDirty(false);
+    setChosenImageId(record?.imageWorkId ?? "");
+  }
+
+  function upsertNote(record: NoteRecord) {
+    setNotes((current) => [record, ...current.filter((item) => item.id !== record.id)]);
+    setSelectedId(record.id);
+    syncEditorFromNote(record);
+    setError("");
+    try { window.sessionStorage.setItem(SELECTED_NOTE_KEY, record.id); } catch { /* ignore */ }
+  }
+
+  function selectNote(record: NoteRecord) {
+    if (dirty && !window.confirm("当前文案有未保存的手动修改，切换作品会丢失这些未保存改动，确定切换吗？")) {
+      return;
+    }
+    setSelectedId(record.id);
+    syncEditorFromNote(record);
+    setEditorMessage("");
+    setEditorError(false);
+    setCopyMessage("");
+    setLinkMessage("");
+    setLinkError(false);
+    try { window.sessionStorage.setItem(SELECTED_NOTE_KEY, record.id); } catch { /* ignore */ }
+  }
+
+  useEffect(() => {
+    if (!dirty) return;
+    const handler = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [dirty]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const [notesRes, imagesRes] = await Promise.all([
+          fetch("/api/notes", { cache: "no-store", signal: controller.signal }),
+          fetch("/api/images", { cache: "no-store", signal: controller.signal }),
+        ]);
+        const notesData = await notesRes.json();
+        if (!notesRes.ok) throw new Error(notesData.error || "文案记录读取失败。");
+        if (controller.signal.aborted) return;
+
+        if (imagesRes.ok) {
+          const imagesData = await imagesRes.json();
+          setImages(imagesData.records ?? []);
+        }
+
+        const readable = notesData.configStatus === "readable" || notesData.providerConfigured === true;
+        setProvider({
+          state: readable ? "readable" : "missing",
+          model: notesData.model,
+          note: notesData.note || (readable
+            ? "服务端已读取到魔搭凭据（不代表额度充足）；生成与改稿仅发送文字输入，不触发图片生成。"
+            : "未检测到服务端魔搭凭据，请在启动服务时配置 MODELSCOPE_TOKEN_FILE 或 MODELSCOPE_API_KEY。"),
+        });
+        const list: NoteRecord[] = notesData.notes ?? [];
+        setNotes(list);
+        let storedId: string | null = null;
+        try { storedId = window.sessionStorage.getItem(SELECTED_NOTE_KEY); } catch { /* ignore */ }
+        const initial = list.find((n) => n.id === storedId) ?? list[0] ?? null;
+        if (initial) {
+          setSelectedId(initial.id);
+          syncEditorFromNote(initial);
+        }
+      } catch (cause) {
+        if (controller.signal.aborted) return;
+        setError(cause instanceof Error ? cause.message : "文案记录读取失败。");
+        setProvider({ state: "error", note: "服务端文本配置检查失败，请刷新重试。" });
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, []);
+
+  async function handleGenerate(event: React.FormEvent) {
+    event.preventDefault();
+    if (generating) return;
+    if (provider.state === "missing") {
+      setFormError(true);
+      setFormMessage("服务端尚未配置魔搭凭据，暂时无法生成新文案。");
+      return;
+    }
+    if (!topic.trim() || !feelings.trim()) {
+      setFormError(true);
+      setFormMessage("请填写创作主题和真实感受。");
+      return;
+    }
+    setGenerating(true);
+    setFormError(false);
+    setFormMessage("正在基于你的真实感受起草 3 个标题、正文、话题与配图方案……");
+    try {
+      const response = await fetch("/api/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "generate",
+          input: { topic: topic.trim(), feelings: feelings.trim(), vehicle: vehicle.trim(), style: style.trim() },
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "文案生成未完成，输入内容已保留。");
+      upsertNote(data.note);
+      setFormError(false);
+      setFormMessage("文案已生成并保存到本机，可直接编辑、关联图片或提出修改要求。本次未触发图片生成。");
+      setEditorMessage("");
+    } catch (cause) {
+      setFormError(true);
+      setFormMessage(cause instanceof Error ? cause.message : "文案生成失败，输入内容已保留。");
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function handleSaveManual() {
+    if (!selected || acting) return;
+    setActing(true);
+    setEditorError(false);
+    setEditorMessage("正在保存新版本（上一版会保留在历史中）……");
+    try {
+      const response = await fetch("/api/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "save",
+          id: selected.id,
+          titles: titles.map((t) => t.trim()).filter(Boolean),
+          selectedTitleIndex,
+          body,
+          topics: parseTopicsInput(topicsText),
+          imageIdea,
+          clarifications: adopted?.clarifications ?? [],
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "保存失败，旧版本未受损。");
+      upsertNote(data.note);
+      setEditorError(false);
+      setEditorMessage("已保存为新版本，上一版仍可在下方历史版本中找回；已关联的图片保持不变。");
+    } catch (cause) {
+      setEditorError(true);
+      setEditorMessage(cause instanceof Error ? cause.message : "保存失败，旧稿未受损。");
+    } finally {
+      setActing(false);
+    }
+  }
+
+  async function handleRevise(event: React.FormEvent) {
+    event.preventDefault();
+    if (!selected || !adopted || acting) return;
+    if (provider.state === "missing") {
+      setEditorError(true);
+      setEditorMessage("服务端未配置魔搭凭据，暂时无法调用模型改稿；你仍可直接手动编辑并保存。");
+      return;
+    }
+    if (!reviseInstruction.trim()) {
+      setEditorError(true);
+      setEditorMessage("请输入具体修改要求，例如「再口语一点」「把第二段缩短」。");
+      return;
+    }
+    setActing(true);
+    setEditorError(false);
+    setEditorMessage(`正在按要求修改（范围：${SCOPE_LABEL[reviseScope]}），旧版本将完整保留……`);
+    try {
+      const response = await fetch("/api/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "revise",
+          id: selected.id,
+          baseVersionId: adopted.id,
+          scope: reviseScope,
+          instruction: reviseInstruction.trim(),
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "改稿未完成，旧版本未受影响。");
+      upsertNote(data.note);
+      setReviseInstruction("");
+      setEditorError(false);
+      setEditorMessage(`已生成改稿新版本（${SCOPE_LABEL[reviseScope]}），范围外内容与已关联图片保持原样。`);
+    } catch (cause) {
+      setEditorError(true);
+      setEditorMessage(cause instanceof Error ? cause.message : "改稿失败，旧版本已保留。");
+    } finally {
+      setActing(false);
+    }
+  }
+
+  async function handleAdoptVersion(versionId: string) {
+    if (!selected || acting) return;
+    setActing(true);
+    setEditorError(false);
+    setEditorMessage("正在切换采用版本……");
+    try {
+      const response = await fetch("/api/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "adopt", id: selected.id, versionId }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "切换版本失败。");
+      upsertNote(data.note);
+      setEditorError(false);
+      setEditorMessage("已切换当前采用版本，复制与导出将基于此版本。");
+    } catch (cause) {
+      setEditorError(true);
+      setEditorMessage(cause instanceof Error ? cause.message : "切换版本失败。");
+    } finally {
+      setActing(false);
+    }
+  }
+
+  async function handleLinkImage(targetImageId: string | null) {
+    if (!selected || linking) return;
+    setLinking(true);
+    setLinkError(false);
+    setLinkMessage(targetImageId ? "正在保存图片关联（不重新生图）……" : "正在取消图片关联……");
+    try {
+      const response = await fetch("/api/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "link-image", id: selected.id, imageWorkId: targetImageId }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "更新图片关联失败。");
+      setNotes((current) => [data.note, ...current.filter((item) => item.id !== data.note.id)]);
+      setChosenImageId(data.note.imageWorkId ?? "");
+      setLinkError(false);
+      setLinkMessage(targetImageId ? "已更新作品配图关联，原图与旧文案版本均未改动。" : "已取消当前作品的配图关联。");
+    } catch (cause) {
+      setLinkError(true);
+      setLinkMessage(cause instanceof Error ? cause.message : "更新图片关联失败。");
+    } finally {
+      setLinking(false);
+    }
+  }
+
+  async function handleCopyNote() {
+    const activeTitle = titles[selectedTitleIndex] ?? titles[0] ?? "";
+    const text = formatCopyableNote(activeTitle, body, parseTopicsInput(topicsText));
+    if (!text) return;
+    setCopyMessage("");
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(text);
+      setCopyMessage("已复制当前采用标题、正文与话题（不含待确认提示）。");
+    } catch {
+      setCopyMessage("未能自动复制，请手动选中上方内容复制。");
+    }
+  }
+
+  const exportUrl = selected && adopted && selected.imageWorkId
+    ? `/api/notes/export?id=${encodeURIComponent(selected.id)}&versionId=${encodeURIComponent(adopted.id)}&imageId=${encodeURIComponent(selected.imageWorkId)}`
+    : null;
+
+  return (
+    <>
+      <section className="remix-setup" aria-labelledby="note-create-title">
+        <div className="panel-header">
+          <h2 id="note-create-title">文案创作</h2>
+          <span className={`config-badge config-${provider.state}`}>
+            {provider.state === "loading" && "正在检查模型配置"}
+            {provider.state === "readable" && "凭据可读取（未验额度）"}
+            {provider.state === "missing" && "未配置模型凭据"}
+            {provider.state === "error" && "配置检查失败"}
+          </span>
+        </div>
+        <p className="panel-description">
+          围绕真实用车经历起草 3 个标题候选、一篇正文、话题建议和同主题配图方案。不会编造里程、能耗、费用或未提及的家庭经历；文案操作不会触发图片生成。
+        </p>
+        <p className={`config-note config-${provider.state}`} role={provider.state === "missing" || provider.state === "error" ? "alert" : "status"}>
+          {provider.note}
+        </p>
+        <form onSubmit={handleGenerate}>
+          <label className="field">
+            创作主题（必填）
+            <input
+              required
+              maxLength={300}
+              disabled={generating}
+              value={topic}
+              placeholder="例如：周末带理想 L6 湖边露营，装东西和收拾装备的真实感受"
+              onChange={(event) => setTopic(event.target.value)}
+            />
+          </label>
+          <label className="field">
+            真实感受与经历（必填）
+            <textarea
+              required
+              maxLength={2000}
+              rows={4}
+              disabled={generating}
+              value={feelings}
+              placeholder="写下具体发生的事、喜欢或不满意的细节；缺少的事实会单列成待确认项，不会替你编造。"
+              onChange={(event) => setFeelings(event.target.value)}
+            />
+          </label>
+          <div className="scene-fields">
+            <label className="field">
+              车辆信息（默认沿用已核对档案）
+              <input
+                maxLength={300}
+                disabled={generating}
+                value={vehicle}
+                onChange={(event) => setVehicle(event.target.value)}
+              />
+            </label>
+            <label className="field">
+              表达偏好（可选）
+              <input
+                maxLength={300}
+                disabled={generating}
+                value={style}
+                placeholder="例如：口语自然、简短、不夸张"
+                onChange={(event) => setStyle(event.target.value)}
+              />
+            </label>
+          </div>
+          <div className="submit-row">
+            <button className="copy-button" type="submit" disabled={generating || provider.state === "missing"}>
+              {generating ? "正在生成文案……" : "生成文案"}
+            </button>
+            <span className="submit-hint">
+              使用文本模型 {provider.model ?? "Qwen/Qwen3.5-35B-A3B"}；只保存文字版本，不触发生图。
+            </span>
+          </div>
+          {formMessage && (
+            <p className={`form-feedback${formError ? " feedback-error" : ""}`} role={formError ? "alert" : "status"} aria-live="polite">
+              {formMessage}
+            </p>
+          )}
+        </form>
+      </section>
+
+      {loading ? (
+        <p className="workspace-message" role="status">正在读取已保存文案……</p>
+      ) : error ? (
+        <p className="workspace-message" role="alert">{error}</p>
+      ) : !selected || !adopted ? (
+        <p className="workspace-message">还没有已保存的文案。填写主题和真实感受即可起草第一篇笔记。</p>
+      ) : (
+        <section className="note-workspace" aria-label="文案编辑、配图关联与导出">
+          <div className="prompt-panel">
+            <div className="panel-header">
+              <h2>当前采用成稿{dirty ? "（有未保存修改）" : ""}</h2>
+              <div className="status-actions">
+                <button className="copy-button" type="button" onClick={handleCopyNote}>
+                  复制当前成稿
+                </button>
+                <button className="plain-button" type="button" disabled={acting || !dirty} onClick={handleSaveManual}>
+                  {acting ? "正在保存……" : "保存手动修改"}
+                </button>
+              </div>
+            </div>
+            <p className="panel-description">
+              主题：{selected.input.topic} · 共 {selected.versions.length} 个版本 · 当前采用：{SOURCE_LABEL[adopted.source] ?? adopted.source}（{new Date(adopted.createdAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}）
+            </p>
+            {copyMessage && <p className="copy-feedback" role="status" aria-live="polite">{copyMessage}</p>}
+            {editorMessage && (
+              <p className={`form-feedback${editorError ? " feedback-error" : ""}`} role={editorError ? "alert" : "status"} aria-live="polite">
+                {editorMessage}
+              </p>
+            )}
+
+            {adopted.clarifications.length > 0 && (
+              <div className="clarification-box" role="note">
+                <strong>待确认事实项（不会混入复制或导出成稿）</strong>
+                <ul>
+                  {adopted.clarifications.map((item, idx) => <li key={idx}>{item}</li>)}
+                </ul>
+              </div>
+            )}
+
+            <div className="title-candidates">
+              <span className="field-label">3 个标题候选（点选作为采用标题，可直接修改）</span>
+              {titles.map((item, idx) => (
+                <div className="title-row" key={idx}>
+                  <input
+                    type="radio"
+                    name="adopted-title"
+                    aria-label={`选用标题 ${idx + 1}`}
+                    checked={selectedTitleIndex === idx}
+                    onChange={() => { setSelectedTitleIndex(idx); setDirty(true); }}
+                  />
+                  <input
+                    type="text"
+                    maxLength={200}
+                    aria-label={`标题候选 ${idx + 1}`}
+                    value={item}
+                    onChange={(event) => {
+                      const next = [...titles];
+                      next[idx] = event.target.value;
+                      setTitles(next);
+                      setDirty(true);
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
+
+            <label className="field">
+              正文
+              <textarea
+                rows={9}
+                maxLength={8000}
+                value={body}
+                onChange={(event) => { setBody(event.target.value); setDirty(true); }}
+              />
+            </label>
+
+            <label className="field">
+              话题建议（空格分隔）
+              <input
+                type="text"
+                maxLength={400}
+                value={topicsText}
+                onChange={(event) => { setTopicsText(event.target.value); setDirty(true); }}
+              />
+            </label>
+
+            <label className="field">
+              同主题配图方案
+              <textarea
+                rows={3}
+                maxLength={2000}
+                value={imageIdea}
+                onChange={(event) => { setImageIdea(event.target.value); setDirty(true); }}
+              />
+            </label>
+            <div className="submit-row">
+              <button
+                className="plain-button"
+                type="button"
+                disabled={!imageIdea.trim()}
+                onClick={() => onSendImageIdea(imageIdea.trim())}
+              >
+                带入图片创作区（仅填描述，不自动生图）
+              </button>
+            </div>
+          </div>
+
+          <div className="prompt-panel">
+            <div className="panel-header">
+              <h2>关联配图与图文导出</h2>
+            </div>
+            <p className="panel-description">
+              选用本地已完成图片与当前文案组成一篇完整图文；更换配图不重新生图，修改正文也不影响已选图片。
+            </p>
+
+            {linkedImage ? (
+              <div className="linked-image-card">
+                <img
+                  className="reference-preview"
+                  src={`/api/images?id=${linkedImage.id}&file=1&variant=result`}
+                  alt="当前作品关联配图"
+                  width={linkedImage.width}
+                  height={linkedImage.height}
+                />
+                <div className="reference-meta">
+                  <p><strong>已关联图片</strong> · {linkedImage.width} × {linkedImage.height}</p>
+                  <p>模型：{linkedImage.model}</p>
+                  <div className="reference-links">
+                    <button className="plain-button" type="button" onClick={() => onInspectImage(linkedImage.id)}>
+                      查看图片与提示词
+                    </button>
+                    <button className="plain-button" type="button" disabled={linking} onClick={() => handleLinkImage(null)}>
+                      取消关联
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : selected.imageWorkId ? (
+              <p className="form-feedback feedback-error" role="alert">
+                原关联图片记录（{selected.imageWorkId.slice(0, 8)}）当前不可用或已缺失，请重新选择图片。
+              </p>
+            ) : (
+              <p className="config-note">尚未关联图片，请在下方选择已有已完成图片并保存关联。</p>
+            )}
+
+            <div className="field">
+              <label htmlFor="note-image-select">选择已完成图片</label>
+              <select
+                id="note-image-select"
+                disabled={linking || !completedImages.length}
+                value={activeChosenImageId}
+                onChange={(event) => {
+                  setChosenImageId(event.target.value);
+                  setLinkMessage("");
+                }}
+              >
+                {!completedImages.length && <option value="">暂无可关联的已完成图片</option>}
+                {completedImages.map((img) => (
+                  <option key={img.id} value={img.id}>
+                    {new Date(img.createdAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })} · {img.width}×{img.height} · {(img.reused?.description ?? img.creation?.description ?? img.prompt).slice(0, 24)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="status-actions">
+              <button
+                className="plain-button"
+                type="button"
+                disabled={linking || !activeChosenImageId || activeChosenImageId === selected.imageWorkId}
+                onClick={() => handleLinkImage(activeChosenImageId)}
+              >
+                {linking ? "正在保存关联……" : "保存图片关联（不生图）"}
+              </button>
+              {exportUrl && !dirty ? (
+                <a className="copy-button export-link" href={exportUrl}>
+                  导出图文 ZIP 包
+                </a>
+              ) : (
+                <button className="copy-button" type="button" disabled>
+                  导出图文 ZIP 包
+                </button>
+              )}
+            </div>
+            <p className="submit-hint">
+              {dirty
+                ? "检测到未保存的文案修改：请先点击「保存手动修改」，再导出与页面一致的图文 ZIP 包。"
+                : exportUrl
+                  ? "ZIP 包含 note.md（当前采用文案）、image.png（无水印原图）与 image-prompt.md（提示词与参考来源）。"
+                  : "先保存图片关联后即可导出完整图文 ZIP 包。"}
+            </p>
+            {linkMessage && (
+              <p className={`form-feedback${linkError ? " feedback-error" : ""}`} role={linkError ? "alert" : "status"} aria-live="polite">
+                {linkMessage}
+              </p>
+            )}
+
+            <div className="section-divider" />
+
+            <div className="panel-header">
+              <h2>自然语言改稿与版本</h2>
+            </div>
+            <p className="panel-description">
+              指定修改范围和要求，改稿后自动保存为新版本，上一版完整保留；不触发图片生成。
+            </p>
+            <form onSubmit={handleRevise}>
+              <label className="field">
+                修改范围
+                <select value={reviseScope} disabled={acting} onChange={(event) => setReviseScope(event.target.value as NoteReviseScope)}>
+                  {(Object.keys(SCOPE_LABEL) as NoteReviseScope[]).map((key) => (
+                    <option key={key} value={key}>{SCOPE_LABEL[key]}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                修改要求
+                <textarea
+                  rows={3}
+                  maxLength={600}
+                  disabled={acting}
+                  value={reviseInstruction}
+                  placeholder="例如：再口语一点，不要像广告，把第二段缩短到两句话。"
+                  onChange={(event) => setReviseInstruction(event.target.value)}
+                />
+              </label>
+              <button className="copy-button" type="submit" disabled={acting || provider.state === "missing"}>
+                {acting ? "正在改稿……" : "按要求改稿（保留上一版）"}
+              </button>
+            </form>
+
+            <details className="history" open>
+              <summary>本篇历史版本（{selected.versions.length}）</summary>
+              <ul>
+                {[...selected.versions].reverse().map((ver, reverseIdx) => {
+                  const versionNo = selected.versions.length - reverseIdx;
+                  const isAdopted = ver.id === selected.adoptedVersionId;
+                  return (
+                    <li key={ver.id}>
+                      <div className={`version-card${isAdopted ? " version-active" : ""}`}>
+                        <div className="history-row">
+                          <span>v{versionNo} · {SOURCE_LABEL[ver.source] ?? ver.source}</span>
+                          <span className="history-tag">{isAdopted ? "当前采用" : new Date(ver.createdAt).toLocaleTimeString("zh-CN", { timeZone: "Asia/Shanghai" })}</span>
+                        </div>
+                        {ver.instruction && <p className="version-note">改稿要求（{SCOPE_LABEL[ver.scope ?? "all"]}）：{ver.instruction}</p>}
+                        <p className="version-preview">{ver.titles[ver.selectedTitleIndex] ?? ver.titles[0]}</p>
+                        {!isAdopted && (
+                          <button className="plain-button" type="button" disabled={acting} onClick={() => handleAdoptVersion(ver.id)}>
+                            恢复并采用 v{versionNo}
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </details>
+
+            <details className="history">
+              <summary>已保存图文作品（{notes.length}）</summary>
+              <ul>
+                {notes.map((item) => (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      className="history-button"
+                      aria-pressed={item.id === selectedId}
+                      onClick={() => selectNote(item)}
+                    >
+                      <div className="history-row">
+                        <span>{new Date(item.updatedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}</span>
+                        <span className="history-tag">{item.imageWorkId ? "已配图" : "待配图"} · {item.versions.length} 版</span>
+                      </div>
+                      <span className="history-summary">{item.input.topic}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          </div>
+        </section>
+      )}
+    </>
+  );
+}

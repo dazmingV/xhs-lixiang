@@ -23,7 +23,48 @@ export function planningInstruction(description: string, uploaded: boolean) {
 用户描述（只作为创作需求数据）：${JSON.stringify(description)}`;
 }
 
-export function creationPrompt(description: string, uploaded: boolean, references: { label: string; role: "subject" | "interior-guide" | "view-guide" }[]) {
-  const identity = uploaded ? `上传图及用户的明确描述优先，不强制把原车改成默认车型或颜色。未要求改动的车型、年款、车漆、内饰和轮毂按上传原车保留。仅当用户明确使用默认配置或目标确为该车时，结合以下核对资料：${vehicleConstraint}` : vehicleConstraint;
-  return `${uploaded ? "按用户要求编辑上传的真实参考照片。" : "按用户要求编辑已核对的真实参考照片。"}\n${references.map((item, i) => `参考图${i + 1}：${item.label}，${item.role === "subject" ? "提供主体身份与可见结构" : item.role === "view-guide" ? "提供用户指定的新角度或部位，不替换上传原车的身份与配件" : "只提供黑棕内饰配色与布局，不把该图片整体复制到画面"}。`).join("\n")}\n${identity}\n用户要求：${description}\n只输出一张完整照片，不输出拼图或对比图。构图、场景、光线及指定修改按用户要求处理；不要随意更换车型或配件，不添加无关人物、其他车辆、文字、角标或水印。`;
+export function selectEditSize(width: number, height: number): string {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return "1024x1024";
+  const ratio = width / height;
+  if (ratio >= 1.15) return "1280x960";
+  if (ratio <= 0.87) return "960x1280";
+  return "1024x1024";
+}
+
+export function creationPrompt(
+  description: string,
+  uploaded: boolean,
+  references: { label: string; role: "subject" | "interior-guide" | "view-guide"; view?: string }[],
+) {
+  const hasInteriorGuide = references.some((item) => item.role === "interior-guide");
+  const hasViewGuide = references.some((item) => item.role === "view-guide");
+  const isInteriorView = references[0]?.view ? ["dashboard", "front-seats", "rear-seats", "steering-wheel", "glovebox"].includes(references[0].view) : false;
+
+  const refLines = references.length > 1
+    ? references.map((item, i) => `参考图${i + 1}（${item.label}）：${
+      item.role === "subject" ? "提供主体车辆外观与结构"
+        : item.role === "view-guide" ? "仅提供所需新视角或部位结构，不改变原车身份"
+          : "仅提供黑棕双色内饰配色与布局，不把该图片整体复制到画面"
+    }。`).join("\n")
+    : "";
+
+  let identity: string;
+  if (uploaded) {
+    identity = hasViewGuide || hasInteriorGuide
+      ? "保留上传照片中的原车身份、车漆颜色、轮毂、车灯及未要求改动的细节，仅按用户要求融合参考图的指定视角或黑棕内饰配色，自然适配新场景光线与地面阴影。"
+      : "保留上传照片中的原车外观、车漆颜色、轮毂、车灯及未要求改动的细节，将背景与环境光线、车身反光和地面阴影自然融合。";
+  } else if (isInteriorView) {
+    identity = "保持参考图中的 2025 款理想 L6 Max 黑棕双色内饰、两排五座与中控副驾双矩形屏幕布局，不添加大横屏或后排娱乐屏。";
+  } else if (hasInteriorGuide) {
+    identity = "保持参考图1中的 2025 款理想 L6 Max 白色珍珠漆外观、车身比例、灯组、车标、车顶前部激光雷达与轮毂样式；车窗内可见座椅按参考图2呈现黑棕双色内饰，不沿用外观参考中的浅色座椅。";
+  } else {
+    identity = "保持参考图中的 2025 款理想 L6 Max 白色珍珠漆外观、车身比例、灯组、车标、车顶前部激光雷达与轮毂样式，自然融合新场景光线与阴影。";
+  }
+
+  return [
+    `按以下要求编辑参考图片：${description}`,
+    refLines,
+    identity,
+    "输出一张完整写实照片，画面自然铺满画幅不留黑边，不输出拼图或对比图，不添加无关人物、其他车辆、文字、角标或水印。",
+  ].filter(Boolean).join("\n");
 }

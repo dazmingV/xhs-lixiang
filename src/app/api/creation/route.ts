@@ -1,4 +1,4 @@
-import { creationReady, prepareCreation, generateCreation, pollCreation, CreationError } from "../../../lib/image-creation.ts";
+import { creationReady, prepareCreation, regenerateCreation, generateCreation, pollCreation, CreationError } from "../../../lib/image-creation.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,8 +19,13 @@ export async function POST(request: Request) {
     if (request.headers.get("content-type")?.startsWith("application/json")) {
       let data;
       try { data = await request.json(); } catch { throw new CreationError("JSON 格式无效。"); }
-      if (!data || data.action !== "generate" || typeof data.id !== "string") throw new CreationError("请求参数无效。");
-      return json({ record: await generateCreation(data.id) });
+      if (!data || typeof data.id !== "string") throw new CreationError("请求参数无效。");
+      if (data.action === "generate") return json({ record: await generateCreation(data.id) });
+      if (data.action === "regenerate" && typeof data.sourceId === "string") {
+        const result = await regenerateCreation(data.id, data.sourceId);
+        return json({ record: result.record }, result.created ? 201 : 200);
+      }
+      throw new CreationError("请求参数无效。");
     }
     if (!request.headers.get("content-type")?.startsWith("multipart/form-data")) throw new CreationError("请提交描述与可选参考图。");
     const data = await request.formData(), id = data.get("id"), description = data.get("description"), image = data.get("image");

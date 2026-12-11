@@ -11,6 +11,9 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test:images": "node --test tests/image-records.test.mjs",
     "test:reuse": "node --test tests/image-reuse.test.mjs",
+    "test:creation": "node --test tests/image-creation.test.mjs",
+    "test:notes": "node --test tests/notes.test.mjs",
+    "test:export": "node --test tests/note-export.test.mjs",
     "test:remix": "node --test tests/scene-remix.test.mjs",
     "setup:matting": "node scripts/setup-matting.mjs"
   },
