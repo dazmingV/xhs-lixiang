@@ -77,3 +77,11 @@ export function publicRemix(value: unknown): ImageRecord["remix"] {
     ...(data.taskId ? { taskId: data.taskId } : {}), ...(data.error ? { error: data.error } : {}),
   };
 }
+
+// Bind the review to the exact task, original prompt, model, size and ordered reference bytes.
+export function preparationVersion(record: ImageRecord) {
+  return JSON.stringify([
+    record.id, record.creation?.inputHash, record.model, record.parameters.size,
+    record.prompt, record.creation?.references.map(ref => ref.sha256),
+  ]);
+}

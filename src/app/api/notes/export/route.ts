@@ -18,6 +18,10 @@ export async function GET(request: Request): Promise<Response> {
 
   try {
     const note = await readNote(id);
+    const revision = params.get("revision");
+    if (revision !== null && (revision !== String(note.pairs?.length ?? 0) || versionId !== note.adoptedVersionId)) {
+      throw new ExportError("图文组合已变化，请刷新后重新核对。", 409);
+    }
     const bundle = await buildNoteExportZip(note, versionId, imageId);
     return new Response(new Uint8Array(bundle.zip), {
       status: 200,

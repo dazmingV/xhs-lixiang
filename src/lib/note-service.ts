@@ -9,6 +9,7 @@ import { defaultVehicle } from "./vehicle-profile.ts";
 
 export class NoteError extends Error {
   status: number;
+  draft?: NoteVersion;
   constructor(message: string, status = 400) {
     super(message);
     this.status = status;
@@ -70,28 +71,87 @@ export async function readNote(id: string): Promise<NoteRecord> {
   }
 }
 
-export async function listNotes(): Promise<NoteRecord[]> {
+export async function listNotes() {
   let entries;
   try {
     entries = await readdir(notesRoot(), { withFileTypes: true });
   } catch (error) {
-    if (isMissing(error)) return [];
+    if (isMissing(error)) return { notes: [], warnings: [] };
     throw new NoteError("文案列表读取失败。", 500);
   }
-  const records = await Promise.all(
-    entries
-      .filter((entry) => entry.isDirectory() && isUuid(entry.name))
-      .map((entry) => readNote(entry.name)),
-  );
-  records.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-  return records;
+  const notes: NoteRecord[] = [];
+  const warnings: { id: string; reason: string }[] = [];
+  for (const { name: id } of entries) {
+    if (!isUuid(id)) continue;
+    try {
+      notes.push(await readNote(id));
+    } catch (error) {
+      if (!(error instanceof NoteError)) throw error;
+      warnings.push({ id, reason: error.message });
+    }
+  }
+  notes.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  return { notes, warnings };
+}
+
+function snapshot(note: NoteRecord) {
+  return {
+    id: randomUUID(),
+    createdAt: note.updatedAt,
+    versionId: note.adoptedVersionId,
+    titleIndex: note.versions.find(v => v.id === note.adoptedVersionId)!.selectedTitleIndex,
+    imageId: note.imageWorkId ?? null,
+  };
+}
+
+// The append-only pairing count also serves as the revision for old (zero) and new notes.
+function checkRevision(note: NoteRecord, revision?: number) {
+  if (revision !== undefined && revision !== (note.pairs?.length ?? 0)) {
+    throw new NoteError("作品已在其他页面更新，请保留草稿并刷新核对。", 409);
+  }
+}
+
+async function commitNote(base: NoteRecord, proposed: NoteRecord, revision?: number, draft?: NoteVersion) {
+  const lock = path.join(noteDir(base.id), "write.lock");
+  try {
+    await writeFile(lock, "", { flag: "wx" });
+  } catch (cause) {
+    if (!hasCode(cause, ["EEXIST"])) throw cause;
+    const error = new NoteError("作品正在写入，请核对最新版本后再保存。", 409);
+    error.draft = draft;
+    throw error;
+  }
+  try {
+    const current = await readNote(base.id);
+    if (draft) {
+      const title = (n: NoteRecord) => n.versions.find(v => v.id === n.adoptedVersionId)?.selectedTitleIndex;
+      if (current.adoptedVersionId !== base.adoptedVersionId || title(current) !== title(base)
+        || current.versions.length !== base.versions.length) {
+        const error = new NoteError("改稿期间文案已变化，返回稿仅供比较，未覆盖当前版本。", 409);
+        error.draft = draft;
+        throw error;
+      }
+      proposed = { ...current, adoptedVersionId: draft.id, versions: [...current.versions, draft] };
+    } else {
+      checkRevision(current, revision ?? base.pairs?.length ?? 0);
+    }
+    proposed.updatedAt = new Date().toISOString();
+    proposed.pairs = [...(current.pairs ?? [snapshot(current)]), snapshot(proposed)];
+    publicNoteRecord(proposed, base.id);
+    await atomicSaveExisting(proposed);
+    return proposed;
+  } finally {
+    await rm(lock, { force: true });
+  }
 }
 
 async function atomicSaveExisting(record: NoteRecord): Promise<void> {
   const folder = noteDir(record.id);
   const temporary = path.join(folder, `record-${randomUUID()}.tmp`);
   try {
-    await writeFile(temporary, JSON.stringify(record, null, 2) + "\n", { flag: "wx" });
+    const json = JSON.stringify(record, null, 2) + "\n";
+    if (Buffer.byteLength(json) > 512 * 1024) throw new NoteError("作品已达到本地文件大小上限，旧稿已保留。", 409);
+    await writeFile(temporary, json, { flag: "wx" });
     await rename(temporary, path.join(folder, "record.json"));
   } catch (error) {
     await rm(temporary, { force: true });
@@ -236,6 +296,7 @@ export async function generateNote(rawInput: Partial<NoteInput>, requestedId?: s
       clarifications: draft.clarifications,
     }],
   };
+  record.pairs = [snapshot(record)];
   await atomicCreateNew(record);
   return record;
 }
@@ -245,6 +306,7 @@ export async function reviseNote(
   baseVersionId: string,
   rawInstruction: string,
   rawScope: string = "all",
+  revision?: number,
 ): Promise<NoteRecord> {
   const instruction = typeof rawInstruction === "string" ? rawInstruction.trim() : "";
   if (!instruction || instruction.length > 600) {
@@ -261,6 +323,8 @@ export async function reviseNote(
   if (!base) throw new NoteError("找不到对应的历史版本，未执行改稿。", 404);
   if (record.versions.length >= 100) throw new NoteError("单篇作品历史版本已达上限。", 409);
 
+  checkRevision(record, revision);
+  if (baseVersionId !== record.adoptedVersionId) throw new NoteError("采用版本已变化，请刷新后改稿。", 409);
   try { await modelscopeToken(); } catch { throw new NoteError("请先在服务端配置魔搭凭据，旧稿已保留。", 503); }
 
   const scopeLabel: Record<NoteReviseScope, string> = {
@@ -324,14 +388,7 @@ export async function reviseNote(
     clarifications: draft.clarifications,
   };
 
-  const updated: NoteRecord = {
-    ...record,
-    updatedAt: now,
-    adoptedVersionId: nextVersion.id,
-    versions: [...record.versions, nextVersion],
-  };
-  await atomicSaveExisting(updated);
-  return updated;
+  return commitNote(record, record, revision, nextVersion);
 }
 
 export async function saveManualVersion(
@@ -344,6 +401,7 @@ export async function saveManualVersion(
     imageIdea: string;
     clarifications?: string[];
   },
+  revision?: number,
 ): Promise<NoteRecord> {
   const record = await readNote(id);
   if (record.versions.length >= 100) throw new NoteError("单篇作品历史版本已达上限。", 409);
@@ -391,14 +449,14 @@ export async function saveManualVersion(
     adoptedVersionId: nextVersion.id,
     versions: [...record.versions, nextVersion],
   };
-  await atomicSaveExisting(updated);
-  return updated;
+  return commitNote(record, updated, revision);
 }
 
 export async function adoptVersion(
   id: string,
   versionId: string,
   selectedTitleIndex?: number,
+  revision?: number,
 ): Promise<NoteRecord> {
   if (!isUuid(versionId)) throw new NoteError("版本编号无效。", 400);
   const record = await readNote(id);
@@ -419,13 +477,17 @@ export async function adoptVersion(
     adoptedVersionId: versionId,
     versions,
   };
-  await atomicSaveExisting(updated);
-  return updated;
+  return commitNote(record, updated, revision);
 }
 
 // Associate or unlink a completed image record without modifying data/works/ or triggering generation.
-export async function linkNoteImage(id: string, imageWorkId: string | null): Promise<NoteRecord> {
+export async function linkNoteImage(id: string, imageWorkId: string | null, revision?: number): Promise<NoteRecord> {
   const record = await readNote(id);
+  await verifyImage(imageWorkId);
+  return commitNote(record, { ...record, imageWorkId: imageWorkId ?? undefined }, revision);
+}
+
+async function verifyImage(imageWorkId: string | null) {
   if (imageWorkId !== null) {
     if (!isUuid(imageWorkId)) throw new NoteError("所选图片编号无效。", 400);
     try {
@@ -435,16 +497,17 @@ export async function linkNoteImage(id: string, imageWorkId: string | null): Pro
       throw new NoteError("无法校验所选图片，未更新作品关联。", 500);
     }
   }
+}
 
-  const updated: NoteRecord = {
-    id: record.id,
-    createdAt: record.createdAt,
-    updatedAt: new Date().toISOString(),
-    input: record.input,
-    adoptedVersionId: record.adoptedVersionId,
-    versions: record.versions,
-    ...(imageWorkId ? { imageWorkId } : {}),
-  };
-  await atomicSaveExisting(updated);
-  return updated;
+export async function restorePair(id: string, pairId: string, revision: number) {
+  const record = await readNote(id);
+  const pair = record.pairs?.find(item => item.id === pairId);
+  if (!pair) throw new NoteError("找不到该图文组合。", 404);
+  await verifyImage(pair.imageId);
+  return commitNote(record, {
+    ...record,
+    adoptedVersionId: pair.versionId,
+    imageWorkId: pair.imageId ?? undefined,
+    versions: record.versions.map(v => v.id === pair.versionId ? { ...v, selectedTitleIndex: pair.titleIndex } : v),
+  }, revision);
 }

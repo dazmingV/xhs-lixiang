@@ -236,3 +236,72 @@ test("invalid input, missing credentials, model errors, and corrupt/symlink file
   await symlink(path.join(sandbox, "outside-note.json"), path.join(symDir, "record.json"));
   assert.equal((await GET(new Request(`http://localhost:3217/api/notes?id=${symId}`))).status, 500);
 });
+
+async function freshNote() {
+  process.env.MODELSCOPE_API_KEY = "mock-for-local-note-test";
+  globalThis.fetch = async () => Response.json({ choices: [{ message: { content: JSON.stringify(modelDraft()) } }] });
+  const response = await POST(post({ action: "generate", input: { topic: "主题", feelings: "感受" } }));
+  assert.equal(response.status, 201);
+  return (await response.json()).note;
+}
+
+test("broken records report safe warnings alongside readable notes", async () => {
+  const good = await freshNote();
+  const other = await freshNote();
+  const bad = [randomUUID(), randomUUID(), randomUUID()];
+  for (const id of bad) await mkdir(path.join("data/notes", id));
+  await writeFile(path.join("data/notes", bad[0], "record.json"), "invalid JSON");
+  await writeFile(path.join("data/notes", bad[1], "record.json"), JSON.stringify({ ...good, id: bad[1], adoptedVersionId: randomUUID() }));
+  const res = await GET(new Request("http://localhost/api/notes"));
+  assert.equal(res.status, 200);
+  const { notes, warnings } = await res.json();
+  for (const id of [good.id, other.id]) assert.ok(notes.some(n => n.id === id));
+  for (const id of bad) assert.ok(warnings.some(w => w.id === id && w.reason));
+  assert.ok(!JSON.stringify(warnings).includes(sandbox));
+});
+
+test("a late model response cannot erase a manual save", async () => {
+  const n = await freshNote();
+  const start = Promise.withResolvers(), release = Promise.withResolvers();
+  const respond = globalThis.fetch;
+  globalThis.fetch = async () => { start.resolve(); await release.promise; return respond(); };
+  const pending = POST(post({ action: "revise", id: n.id, baseVersionId: n.adoptedVersionId, instruction: "精简" }));
+  await start.promise;
+  const save = await POST(post({ ...n.versions[0], action: "save", id: n.id, body: "新手稿" }));
+  release.resolve();
+  const result = await pending;
+  assert.equal(save.status, 200);
+  assert.equal(result.status, 409);
+  assert.ok((await result.json()).draft.body);
+  const stored = JSON.parse(await readFile(path.join("data/notes", n.id, "record.json")));
+  assert.equal(stored.versions.at(-1).body, "新手稿");
+});
+
+test("two tabs sharing a revision cannot silently overwrite each other", async () => {
+  const n = await freshNote();
+  const save = body => POST(post({
+    ...n.versions[0], id: n.id, action: "save", revision: n.pairs.length, body,
+  }));
+  const writes = await Promise.all([save("甲"), save("乙")]);
+  assert.deepEqual(writes.map(r => r.status).sort(), [200, 409]);
+  const file = path.join("data/notes", n.id, "record.json");
+  const saved = await readFile(file, "utf8");
+  const record = JSON.parse(saved);
+  assert.equal(record.versions.length, 2);
+  assert.equal(record.versions.at(-1).body, writes[0].ok ? "甲" : "乙");
+  assert.equal((await save("旧标签页")).status, 409);
+  assert.equal(await readFile(file, "utf8"), saved);
+});
+
+test("a write exceeding the readable file limit preserves the last good record", async () => {
+  const n = await freshNote();
+  const file = path.join("data/notes", n.id, "record.json");
+  const version = { ...n.versions[0], body: "字".repeat(8000) };
+  n.versions.push(...Array.from({ length: 21 }, () => ({ ...version, id: randomUUID() })));
+  const json = JSON.stringify(n);
+  assert.ok(Buffer.byteLength(json) < 512 * 1024);
+  await writeFile(file, json);
+  const res = await POST(post({ ...version, action: "save", id: n.id, revision: 1 }));
+  assert.equal(res.status, 409);
+  assert.equal(await readFile(file, "utf8"), json);
+});

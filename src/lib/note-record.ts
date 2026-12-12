@@ -23,7 +23,16 @@ export type NoteVersion = {
   clarifications: string[];
 };
 
+export type NotePair = {
+  id: string;
+  createdAt: string;
+  versionId: string;
+  titleIndex: number;
+  imageId: string | null;
+};
+
 export type NoteRecord = {
+  pairs?: NotePair[];
   id: string;
   createdAt: string;
   updatedAt: string;
@@ -103,8 +112,30 @@ export function publicNoteRecord(value: unknown, expectedId: string): NoteRecord
     throw new Error("Adopted version not found in note record");
   }
 
+  const pairs = data.pairs;
+  if (pairs !== undefined) {
+    if (!Array.isArray(pairs) || !pairs.length || new Set(pairs.map(p => p.id)).size !== pairs.length) {
+      throw new Error("Invalid pairing history");
+    }
+    for (const pair of pairs) {
+      const version = versions.find(v => v.id === pair.versionId);
+      if (!version || !isUuid(pair.id) || !Number.isInteger(pair.titleIndex)
+        || pair.titleIndex < 0 || pair.titleIndex >= version.titles.length
+        || (pair.imageId !== null && !isUuid(pair.imageId))
+        || typeof pair.createdAt !== "string" || !Number.isFinite(Date.parse(pair.createdAt))) {
+        throw new Error("Invalid note pairing");
+      }
+    }
+    const last = pairs[pairs.length - 1];
+    if (last.versionId !== data.adoptedVersionId || last.imageId !== (data.imageWorkId ?? null)
+      || last.titleIndex !== versions.find(v => v.id === last.versionId)?.selectedTitleIndex) {
+      throw new Error("Inconsistent current pairing");
+    }
+  }
+
   return {
     id: data.id,
+    ...(pairs ? { pairs } : {}),
     createdAt: data.createdAt,
     updatedAt: data.updatedAt,
     input: {

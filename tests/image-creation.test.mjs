@@ -14,6 +14,7 @@ process.chdir(sandbox);
 const load = (name) => import(pathToFileURL(path.join(project, name)));
 const { GET: creationGET, POST: creationPOST } = await load("src/app/api/creation/route.ts");
 const { GET: imagesGET } = await load("src/app/api/images/route.ts");
+const { preparationVersion } = await load("src/lib/image-record.ts");
 const { generateCreation, pollCreation } = await load("src/lib/image-creation.ts");
 const { parseGalleryPage, trustedPhotoUrl } = await load("src/lib/reference-search.ts");
 const { selectEditSize } = await load("src/lib/vehicle-profile.ts");
@@ -49,6 +50,11 @@ const editedPng = await sharp({ create: { width: 384, height: 512, channels: 3, 
 const editedPng2 = await sharp({ create: { width: 384, height: 512, channels: 3, background: "#49685c" } }).png().toBuffer();
 const galleryPng = await sharp({ create: { width: 400, height: 300, channels: 3, background: "#f2f4f2" } }).png().toBuffer();
 const workDir = (id) => path.join(sandbox, "data", "works", id);
+
+async function confirmPrepared(id) {
+  const record = JSON.parse(await readFile(path.join(workDir(id), "record.json"), "utf8"));
+  return generateCreation(id, { version: preparationVersion(record), prompt: record.prompt });
+}
 
 function jsonPost(body, origin = "http://127.0.0.1:3217", host = "127.0.0.1:3217") {
   return new Request("http://localhost:3217/api/creation", {
@@ -137,7 +143,12 @@ test("upload creation sends actual reference image bytes to edit model, preserve
   assert.equal(prepared.creation.references[0].source, "upload");
   assert.deepEqual(await readFile(path.join(workDir(id), "upload.original")), uploadPng);
 
-  const genResp = await creationPOST(jsonPost({ action: "generate", id }));
+  const confirmation = { action: "generate", id, version: preparationVersion(prepared), prompt: prepared.prompt };
+  assert.equal((await creationPOST(jsonPost({ action: "generate", id }))).status, 400);
+  assert.equal((await creationPOST(jsonPost({ ...confirmation, version: "stale" }))).status, 409);
+  assert.equal((await creationPOST(jsonPost({ ...confirmation, prompt: "  " }))).status, 400);
+  assert.ok(!editBody);
+  const genResp = await creationPOST(jsonPost(confirmation));
   assert.equal(genResp.status, 200);
   const pending = (await genResp.json()).record;
   assert.equal(pending.creation.status, "PENDING");
@@ -349,9 +360,9 @@ test("concurrent prepare/generate deduplication, rejection, unknown timeout, and
   assert.equal((await creationPOST(formPost(id, "改成另一句话", { bytes: uploadPng, name: "car.png" }))).status, 409);
 
   // Concurrent generate only submits once thanks to generation.lock.
-  await Promise.all([generateCreation(id), generateCreation(id), generateCreation(id)]);
+  await Promise.all([confirmPrepared(id), confirmPrepared(id), confirmPrepared(id)]);
   assert.equal(genCalls, 1);
-  assert.equal((await generateCreation(id)).creation.status, "PENDING");
+  assert.equal((await confirmPrepared(id)).creation.status, "PENDING");
   assert.equal(genCalls, 1);
 
   // Polling download failure keeps PENDING and recovers on next poll.
@@ -387,10 +398,10 @@ test("concurrent prepare/generate deduplication, rejection, unknown timeout, and
     throw new Error("Unexpected URL");
   };
   await creationPOST(formPost(idReject, "夜间雨后街道", { bytes: uploadPng, name: "car.png" }));
-  const rejected = await generateCreation(idReject);
+  const rejected = await confirmPrepared(idReject);
   assert.equal(rejected.creation.status, "FAILED");
   assert.equal(rejected.creation.error.includes("SENSITIVE_ECHO"), false);
-  await generateCreation(idReject);
+  await confirmPrepared(idReject);
   assert.equal(rejectGenCalls, 1);
 
   // Network error on submit -> UNKNOWN and never resubmits.
@@ -405,9 +416,9 @@ test("concurrent prepare/generate deduplication, rejection, unknown timeout, and
     throw new Error("Unexpected URL");
   };
   await creationPOST(formPost(idUnknown, "清晨公园", { bytes: uploadPng, name: "car.png" }));
-  const unknown = await generateCreation(idUnknown);
+  const unknown = await confirmPrepared(idUnknown);
   assert.equal(unknown.creation.status, "UNKNOWN");
-  await generateCreation(idUnknown);
+  await confirmPrepared(idUnknown);
   assert.equal(unknownGenCalls, 1);
 
   // Interrupted SUBMITTING record transitions to UNKNOWN on poll without hitting provider.
@@ -437,7 +448,7 @@ test("explicit regenerate creates a new version reusing exact description and re
     throw new Error("Unexpected URL: " + url);
   };
   await creationPOST(formPost(sourceId, "保留原车，改为海边日落", { bytes: uploadPng, name: "l6.png" }));
-  await generateCreation(sourceId);
+  await confirmPrepared(sourceId);
   await pollCreation(sourceId);
   const originalSourceRecord = await readFile(path.join(workDir(sourceId), "record.json"), "utf8");
   const originalSourceImage = await readFile(path.join(workDir(sourceId), "image.png"));
@@ -463,14 +474,23 @@ test("explicit regenerate creates a new version reusing exact description and re
   assert.equal((await creationPOST(jsonPost({ action: "regenerate", id: sourceId, sourceId }))).status, 400);
 
   // Submit and finish the regenerated version independently; original version stays untouched.
-  globalThis.fetch = async (url) => {
-    if (String(url).endsWith("/images/generations")) return Response.json({ task_id: "regen-task" });
+  const edited = "保留车身原貌。\n背景改为傍晚。";
+  let calls = 0;
+  globalThis.fetch = async (url, options) => {
+    if (String(url).endsWith("/images/generations")) {
+      calls++;
+      assert.equal(JSON.parse(options.body).prompt, edited);
+      return Response.json({ task_id: "regen-task" });
+    }
     if (String(url).includes("/tasks/regen-task")) return Response.json({ task_status: "SUCCEED", output_images: ["https://test.oss-cn-hangzhou.aliyuncs.com/v2.png"] });
     if (String(url) === "https://test.oss-cn-hangzhou.aliyuncs.com/v2.png") return new Response(editedPng2, { headers: { "Content-Type": "image/png" } });
     throw new Error("Unexpected URL: " + url);
   };
-  await generateCreation(regenId);
+  const confirm = { action: "generate", id: regenId, version: preparationVersion(regenRecord), prompt: edited };
+  await Promise.all([creationPOST(jsonPost(confirm)), creationPOST(jsonPost(confirm))]);
+  assert.equal(calls, 1);
   const regenDone = await pollCreation(regenId);
+  assert.equal(regenDone.prompt, edited);
   assert.equal(regenDone.creation.status, "SUCCEED");
   assert.equal(await readFile(path.join(workDir(sourceId), "record.json"), "utf8"), originalSourceRecord);
   assert.deepEqual(await readFile(path.join(workDir(sourceId), "image.png")), originalSourceImage);

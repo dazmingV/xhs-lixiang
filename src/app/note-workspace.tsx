@@ -1,13 +1,16 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import type { ImageRecord } from "@/lib/image-record";
-import type { NoteRecord, NoteReviseScope } from "@/lib/note-record";
+import type { NoteVersion, NoteRecord, NoteReviseScope } from "@/lib/note-record";
 import { formatCopyableNote } from "@/lib/note-typography";
 import { defaultVehicle } from "@/lib/vehicle-profile";
 import type { ProviderStatus } from "./creation-form";
 
 const SELECTED_NOTE_KEY = "xhs_lixiang_selected_note_v1";
+
+const INPUT_KEY = "xhs_lixiang_note_input";
+const draftKey = (id: string) => `xhs_lixiang_draft_${id}`;
 
 const SOURCE_LABEL: Record<string, string> = {
   generate: "首次生成",
@@ -35,9 +38,11 @@ function isCompletedImage(record: ImageRecord): boolean {
 }
 
 export default function NoteWorkspace({
+  onLock,
   onSendImageIdea,
   onInspectImage,
 }: {
+  onLock: (locked: boolean) => void;
   onSendImageIdea: (idea: string) => void;
   onInspectImage: (imageId: string) => void;
 }) {
@@ -82,6 +87,15 @@ export default function NoteWorkspace({
   const [editorError, setEditorError] = useState(false);
   const [copyMessage, setCopyMessage] = useState("");
 
+  const [warnings, setWarnings] = useState<{id: string; reason: string}[]>([]);
+  const [storageError, setStorageError] = useState(false);
+  const [inputReady, setInputReady] = useState(false);
+  const [draftBase, setDraftBase] = useState("");
+  const [conflict, setConflict] = useState<NoteVersion | null>(null);
+  const busy = acting || generating || linking;
+  const locked = busy || (storageError && (dirty || !!topic || !!feelings || vehicle !== defaultVehicle || style !== "自然口语、有真实细节、不要广告腔"));
+  useLayoutEffect(() => onLock(locked), [locked, onLock]);
+
   const selected = notes.find((item) => item.id === selectedId) ?? null;
   const adopted = selected?.versions.find((v) => v.id === selected.adoptedVersionId) ?? selected?.versions.at(-1) ?? null;
   const completedImages = images.filter(isCompletedImage);
@@ -92,39 +106,76 @@ export default function NoteWorkspace({
       ? selected.imageWorkId
       : completedImages[0]?.id ?? "");
 
-  function syncEditorFromNote(record: NoteRecord | null) {
-    const ver = record?.versions.find((v) => v.id === record.adoptedVersionId) ?? record?.versions.at(-1);
-    if (!ver) {
-      setTitles(["", "", ""]);
-      setSelectedTitleIndex(0);
-      setBody("");
-      setTopicsText("");
-      setImageIdea("");
-      setDirty(false);
-      setChosenImageId("");
-      return;
-    }
-    setTitles([...ver.titles]);
-    setSelectedTitleIndex(ver.selectedTitleIndex);
-    setBody(ver.body);
-    setTopicsText(ver.topics.join(" "));
-    setImageIdea(ver.imageIdea);
-    setDirty(false);
-    setChosenImageId(record?.imageWorkId ?? "");
+  const revision = selected?.pairs?.length ?? 0;
+  const stale = dirty && draftBase !== adopted?.id;
+
+  function fillInput(input: NoteRecord["input"]) {
+    setTopic(input.topic);
+    setFeelings(input.feelings);
+    setVehicle(input.vehicle);
+    setStyle(input.style);
+  }
+
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(INPUT_KEY);
+      if (saved) fillInput(JSON.parse(saved));
+    } catch { setStorageError(true); }
+    setInputReady(true);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!inputReady) return;
+    try {
+      sessionStorage.setItem(INPUT_KEY, JSON.stringify({ topic, feelings, vehicle, style }));
+      if (dirty && selectedId) {
+        sessionStorage.setItem(draftKey(selectedId), JSON.stringify({
+          draftBase, titles, selectedTitleIndex, body, topicsText, imageIdea,
+        }));
+      }
+      setStorageError(false);
+    } catch { setStorageError(true); }
+  }, [inputReady, topic, feelings, vehicle, style, dirty, selectedId, draftBase, titles, selectedTitleIndex, body, topicsText, imageIdea]);
+
+  function syncEditorFromNote(record: NoteRecord, clear = false) {
+    const ver = record.versions.find(v => v.id === record.adoptedVersionId)!;
+    let draft;
+    try {
+      const key = draftKey(record.id);
+      if (clear) sessionStorage.removeItem(key);
+      const saved = sessionStorage.getItem(key);
+      if (saved) draft = JSON.parse(saved);
+    } catch { setStorageError(true); }
+    setTitles(draft?.titles ?? ver.titles);
+    setSelectedTitleIndex(draft?.selectedTitleIndex ?? ver.selectedTitleIndex);
+    setBody(draft?.body ?? ver.body);
+    setTopicsText(draft?.topicsText ?? ver.topics.join(" "));
+    setImageIdea(draft?.imageIdea ?? ver.imageIdea);
+    setDraftBase(draft?.draftBase ?? ver.id);
+    setDirty(!!draft);
+    setConflict(null);
+    setChosenImageId(record.imageWorkId ?? "");
+  }
+
+  function reuseInput(record: NoteRecord) {
+    if ((topic || feelings || vehicle !== defaultVehicle || style !== "自然口语、有真实细节、不要广告腔")
+      && !window.confirm("用这篇作品的原始素材替换上方输入？来源作品不会改变。")) return;
+    fillInput(record.input);
+    setFormError(false);
+    setFormMessage("已带入原始素材，生成时将另存新作品。");
+    document.getElementById("note-create-title")?.scrollIntoView();
   }
 
   function upsertNote(record: NoteRecord) {
     setNotes((current) => [record, ...current.filter((item) => item.id !== record.id)]);
     setSelectedId(record.id);
-    syncEditorFromNote(record);
+    syncEditorFromNote(record, true);
     setError("");
     try { window.sessionStorage.setItem(SELECTED_NOTE_KEY, record.id); } catch { /* ignore */ }
   }
 
   function selectNote(record: NoteRecord) {
-    if (dirty && !window.confirm("当前文案有未保存的手动修改，切换作品会丢失这些未保存改动，确定切换吗？")) {
-      return;
-    }
+    if (locked) return;
     setSelectedId(record.id);
     syncEditorFromNote(record);
     setEditorMessage("");
@@ -136,14 +187,14 @@ export default function NoteWorkspace({
   }
 
   useEffect(() => {
-    if (!dirty) return;
+    if (!locked) return;
     const handler = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
-  }, [dirty]);
+  }, [locked]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -172,6 +223,7 @@ export default function NoteWorkspace({
         });
         const list: NoteRecord[] = notesData.notes ?? [];
         setNotes(list);
+        setWarnings(notesData.warnings ?? []);
         let storedId: string | null = null;
         try { storedId = window.sessionStorage.getItem(SELECTED_NOTE_KEY); } catch { /* ignore */ }
         const initial = list.find((n) => n.id === storedId) ?? list[0] ?? null;
@@ -193,7 +245,7 @@ export default function NoteWorkspace({
 
   async function handleGenerate(event: React.FormEvent) {
     event.preventDefault();
-    if (generating) return;
+    if (busy || (storageError && dirty)) return;
     if (provider.state === "missing") {
       setFormError(true);
       setFormMessage("服务端尚未配置魔搭凭据，暂时无法生成新文案。");
@@ -240,9 +292,9 @@ export default function NoteWorkspace({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "save",
+          action: "save", revision,
           id: selected.id,
-          titles: titles.map((t) => t.trim()).filter(Boolean),
+          titles: titles.map((t) => t.trim()),
           selectedTitleIndex,
           body,
           topics: parseTopicsInput(topicsText),
@@ -255,6 +307,7 @@ export default function NoteWorkspace({
       upsertNote(data.note);
       setEditorError(false);
       setEditorMessage("已保存为新版本，上一版仍可在下方历史版本中找回；已关联的图片保持不变。");
+      return data.note as NoteRecord;
     } catch (cause) {
       setEditorError(true);
       setEditorMessage(cause instanceof Error ? cause.message : "保存失败，旧稿未受损。");
@@ -276,6 +329,13 @@ export default function NoteWorkspace({
       setEditorMessage("请输入具体修改要求，例如「再口语一点」「把第二段缩短」。");
       return;
     }
+    let base = selected;
+    if (dirty) {
+      if (!window.confirm("先将手动修改保存为新版本，再基于它改稿？取消将保留草稿。")) return;
+      const saved = await handleSaveManual();
+      if (!saved) return;
+      base = saved;
+    }
     setActing(true);
     setEditorError(false);
     setEditorMessage(`正在按要求修改（范围：${SCOPE_LABEL[reviseScope]}），旧版本将完整保留……`);
@@ -286,12 +346,14 @@ export default function NoteWorkspace({
         body: JSON.stringify({
           action: "revise",
           id: selected.id,
-          baseVersionId: adopted.id,
+          revision: base.pairs?.length ?? 0,
+          baseVersionId: base.adoptedVersionId,
           scope: reviseScope,
           instruction: reviseInstruction.trim(),
         }),
       });
       const data = await response.json();
+      if (data.draft) setConflict(data.draft);
       if (!response.ok) throw new Error(data.error || "改稿未完成，旧版本未受影响。");
       upsertNote(data.note);
       setReviseInstruction("");
@@ -305,7 +367,8 @@ export default function NoteWorkspace({
     }
   }
 
-  async function handleAdoptVersion(versionId: string) {
+  async function handleAdoptVersion(versionId: string, pairId?: string) {
+    if (dirty && !window.confirm("切换成功会丢弃当前未保存修改。继续切换？")) return;
     if (!selected || acting) return;
     setActing(true);
     setEditorError(false);
@@ -314,7 +377,7 @@ export default function NoteWorkspace({
       const response = await fetch("/api/notes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "adopt", id: selected.id, versionId }),
+        body: JSON.stringify({ action: pairId ? "restore-pair" : "adopt", id: selected.id, versionId, pairId, revision }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "切换版本失败。");
@@ -338,7 +401,7 @@ export default function NoteWorkspace({
       const response = await fetch("/api/notes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "link-image", id: selected.id, imageWorkId: targetImageId }),
+        body: JSON.stringify({ action: "link-image", revision, id: selected.id, imageWorkId: targetImageId }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "更新图片关联失败。");
@@ -362,14 +425,14 @@ export default function NoteWorkspace({
     try {
       if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
       await navigator.clipboard.writeText(text);
-      setCopyMessage("已复制当前采用标题、正文与话题（不含待确认提示）。");
+      setCopyMessage(dirty ? "已复制未保存草稿。" : "已复制采用成稿。");
     } catch {
       setCopyMessage("未能自动复制，请手动选中上方内容复制。");
     }
   }
 
   const exportUrl = selected && adopted && selected.imageWorkId
-    ? `/api/notes/export?id=${encodeURIComponent(selected.id)}&versionId=${encodeURIComponent(adopted.id)}&imageId=${encodeURIComponent(selected.imageWorkId)}`
+    ? `/api/notes/export?id=${encodeURIComponent(selected.id)}&versionId=${encodeURIComponent(adopted.id)}&imageId=${encodeURIComponent(selected.imageWorkId)}&revision=${revision}`
     : null;
 
   return (
@@ -436,7 +499,7 @@ export default function NoteWorkspace({
             </label>
           </div>
           <div className="submit-row">
-            <button className="copy-button" type="submit" disabled={generating || provider.state === "missing"}>
+            <button className="copy-button" type="submit" disabled={busy || (storageError && dirty) || loading || provider.state === "missing"}>
               {generating ? "正在生成文案……" : "生成文案"}
             </button>
             <span className="submit-hint">
@@ -451,12 +514,17 @@ export default function NoteWorkspace({
         </form>
       </section>
 
+      {storageError && <p role="alert" className="workspace-message">浏览器暂存失败，请先保存或复制内容再离开。</p>}
+      {warnings.length > 0 && <details className="history">
+        <summary>有 {warnings.length} 篇记录无法读取，其他作品仍可使用</summary>
+        {warnings.map(w => <p key={w.id}>{w.id} · {w.reason}</p>)}
+      </details>}
       {loading ? (
         <p className="workspace-message" role="status">正在读取已保存文案……</p>
       ) : error ? (
         <p className="workspace-message" role="alert">{error}</p>
       ) : !selected || !adopted ? (
-        <p className="workspace-message">还没有已保存的文案。填写主题和真实感受即可起草第一篇笔记。</p>
+        <p className="workspace-message">{warnings.length ? "暂无可读取的作品，请检查上方异常记录。" : "还没有已保存的文案。填写主题和真实感受即可起草第一篇笔记。"}</p>
       ) : (
         <section className="note-workspace" aria-label="文案编辑、配图关联与导出">
           <div className="prompt-panel">
@@ -464,9 +532,9 @@ export default function NoteWorkspace({
               <h2>当前采用成稿{dirty ? "（有未保存修改）" : ""}</h2>
               <div className="status-actions">
                 <button className="copy-button" type="button" onClick={handleCopyNote}>
-                  复制当前成稿
+                  {dirty ? "复制当前草稿" : "复制当前成稿"}
                 </button>
-                <button className="plain-button" type="button" disabled={acting || !dirty} onClick={handleSaveManual}>
+                <button className="plain-button" type="button" disabled={busy || stale || !dirty} onClick={handleSaveManual}>
                   {acting ? "正在保存……" : "保存手动修改"}
                 </button>
               </div>
@@ -474,6 +542,24 @@ export default function NoteWorkspace({
             <p className="panel-description">
               主题：{selected.input.topic} · 共 {selected.versions.length} 个版本 · 当前采用：{SOURCE_LABEL[adopted.source] ?? adopted.source}（{new Date(adopted.createdAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}）
             </p>
+            {stale && <p role="alert">草稿基于旧版，请先复制内容，再切换到最新成稿。
+              <button type="button" className="plain-button" onClick={() => {
+                if (confirm("已复制需要的内容？切换将丢弃旧草稿。")) syncEditorFromNote(selected, true);
+              }}>查看最新成稿</button>
+            </p>}
+            {conflict && <label className="field">未写入的改稿，请复制保留后再刷新
+              <textarea readOnly rows={8} value={[...conflict.titles, conflict.body, conflict.topics.join(" "), conflict.imageIdea].join("\n")} />
+            </label>}
+            <details className="history">
+              <summary>查看原始素材</summary>
+              <div className="version-card">
+                <p>主题　{selected.input.topic}</p>
+                <p style={{whiteSpace: "pre-wrap"}}>真实感受　{selected.input.feelings}</p>
+                <p>车辆　{selected.input.vehicle || "未填写"}</p>
+                <p>风格　{selected.input.style || "未填写"}</p>
+                <button className="plain-button" disabled={busy} onClick={() => reuseInput(selected)}>基于此作品继续创作</button>
+              </div>
+            </details>
             {copyMessage && <p className="copy-feedback" role="status" aria-live="polite">{copyMessage}</p>}
             {editorMessage && (
               <p className={`form-feedback${editorError ? " feedback-error" : ""}`} role={editorError ? "alert" : "status"} aria-live="polite">
@@ -498,14 +584,14 @@ export default function NoteWorkspace({
                     type="radio"
                     name="adopted-title"
                     aria-label={`选用标题 ${idx + 1}`}
-                    checked={selectedTitleIndex === idx}
+                    disabled={busy} checked={selectedTitleIndex === idx}
                     onChange={() => { setSelectedTitleIndex(idx); setDirty(true); }}
                   />
                   <input
                     type="text"
                     maxLength={200}
                     aria-label={`标题候选 ${idx + 1}`}
-                    value={item}
+                    disabled={busy} value={item}
                     onChange={(event) => {
                       const next = [...titles];
                       next[idx] = event.target.value;
@@ -522,7 +608,7 @@ export default function NoteWorkspace({
               <textarea
                 rows={9}
                 maxLength={8000}
-                value={body}
+                disabled={busy} value={body}
                 onChange={(event) => { setBody(event.target.value); setDirty(true); }}
               />
             </label>
@@ -532,7 +618,7 @@ export default function NoteWorkspace({
               <input
                 type="text"
                 maxLength={400}
-                value={topicsText}
+                disabled={busy} value={topicsText}
                 onChange={(event) => { setTopicsText(event.target.value); setDirty(true); }}
               />
             </label>
@@ -542,7 +628,7 @@ export default function NoteWorkspace({
               <textarea
                 rows={3}
                 maxLength={2000}
-                value={imageIdea}
+                disabled={busy} value={imageIdea}
                 onChange={(event) => { setImageIdea(event.target.value); setDirty(true); }}
               />
             </label>
@@ -550,7 +636,7 @@ export default function NoteWorkspace({
               <button
                 className="plain-button"
                 type="button"
-                disabled={!imageIdea.trim()}
+                disabled={locked || !imageIdea.trim()}
                 onClick={() => onSendImageIdea(imageIdea.trim())}
               >
                 带入图片创作区（仅填描述，不自动生图）
@@ -579,10 +665,10 @@ export default function NoteWorkspace({
                   <p><strong>已关联图片</strong> · {linkedImage.width} × {linkedImage.height}</p>
                   <p>模型：{linkedImage.model}</p>
                   <div className="reference-links">
-                    <button className="plain-button" type="button" onClick={() => onInspectImage(linkedImage.id)}>
+                    <button className="plain-button" type="button" disabled={locked} onClick={() => onInspectImage(linkedImage.id)}>
                       查看图片与提示词
                     </button>
-                    <button className="plain-button" type="button" disabled={linking} onClick={() => handleLinkImage(null)}>
+                    <button className="plain-button" type="button" disabled={busy} onClick={() => handleLinkImage(null)}>
                       取消关联
                     </button>
                   </div>
@@ -600,7 +686,7 @@ export default function NoteWorkspace({
               <label htmlFor="note-image-select">选择已完成图片</label>
               <select
                 id="note-image-select"
-                disabled={linking || !completedImages.length}
+                disabled={busy || !completedImages.length}
                 value={activeChosenImageId}
                 onChange={(event) => {
                   setChosenImageId(event.target.value);
@@ -619,7 +705,7 @@ export default function NoteWorkspace({
               <button
                 className="plain-button"
                 type="button"
-                disabled={linking || !activeChosenImageId || activeChosenImageId === selected.imageWorkId}
+                disabled={busy || !activeChosenImageId || activeChosenImageId === selected.imageWorkId}
                 onClick={() => handleLinkImage(activeChosenImageId)}
               >
                 {linking ? "正在保存关联……" : "保存图片关联（不生图）"}
@@ -658,7 +744,7 @@ export default function NoteWorkspace({
             <form onSubmit={handleRevise}>
               <label className="field">
                 修改范围
-                <select value={reviseScope} disabled={acting} onChange={(event) => setReviseScope(event.target.value as NoteReviseScope)}>
+                <select value={reviseScope} disabled={busy} onChange={(event) => setReviseScope(event.target.value as NoteReviseScope)}>
                   {(Object.keys(SCOPE_LABEL) as NoteReviseScope[]).map((key) => (
                     <option key={key} value={key}>{SCOPE_LABEL[key]}</option>
                   ))}
@@ -669,16 +755,37 @@ export default function NoteWorkspace({
                 <textarea
                   rows={3}
                   maxLength={600}
-                  disabled={acting}
+                  disabled={busy}
                   value={reviseInstruction}
                   placeholder="例如：再口语一点，不要像广告，把第二段缩短到两句话。"
                   onChange={(event) => setReviseInstruction(event.target.value)}
                 />
               </label>
-              <button className="copy-button" type="submit" disabled={acting || provider.state === "missing"}>
+              <button className="copy-button" type="submit" disabled={busy || stale || provider.state === "missing"}>
                 {acting ? "正在改稿……" : "按要求改稿（保留上一版）"}
               </button>
             </form>
+
+            <details className="history">
+              <summary>图文搭配历史（{selected.pairs?.length ?? 1}）</summary>
+              <p className="panel-description">恢复会同时采用当时的标题、文案和图片。旧记录仅保留已知搭配。</p>
+              {!selected.pairs && <p>仅当前搭配可核对，较早版本配图未知。</p>}
+              <ul>{selected.pairs?.slice().reverse().map((pair, index) => {
+                const pos = selected.versions.findIndex(v => v.id === pair.versionId);
+                return <li key={pair.id}>
+                  <div className="version-card">
+                    <div className="history-row">
+                      <span>v{pos + 1} · {pair.imageId ? pair.imageId.slice(0, 8) : "无图"}</span>
+                      <span>{new Date(pair.createdAt).toLocaleString("zh-CN")}</span>
+                    </div>
+                    {pair.imageId && <img loading="lazy" className="reference-preview" alt="历史搭配" src={`/api/images?id=${pair.imageId}&file=1&variant=result`} />}
+                    <p>{selected.versions[pos].titles[pair.titleIndex]}</p>
+                    {index === 0 ? "当前搭配" :
+                      <button className="plain-button" type="button" disabled={busy} onClick={() => handleAdoptVersion(pair.versionId, pair.id)}>恢复这套图文</button>}
+                  </div>
+                </li>;
+              })}</ul>
+            </details>
 
             <details className="history" open>
               <summary>本篇历史版本（{selected.versions.length}）</summary>
@@ -696,8 +803,8 @@ export default function NoteWorkspace({
                         {ver.instruction && <p className="version-note">改稿要求（{SCOPE_LABEL[ver.scope ?? "all"]}）：{ver.instruction}</p>}
                         <p className="version-preview">{ver.titles[ver.selectedTitleIndex] ?? ver.titles[0]}</p>
                         {!isAdopted && (
-                          <button className="plain-button" type="button" disabled={acting} onClick={() => handleAdoptVersion(ver.id)}>
-                            恢复并采用 v{versionNo}
+                          <button className="plain-button" type="button" disabled={busy} onClick={() => handleAdoptVersion(ver.id)}>
+                            只采用文案 v{versionNo}
                           </button>
                         )}
                       </div>
@@ -716,6 +823,7 @@ export default function NoteWorkspace({
                       type="button"
                       className="history-button"
                       aria-pressed={item.id === selectedId}
+                      disabled={locked}
                       onClick={() => selectNote(item)}
                     >
                       <div className="history-row">

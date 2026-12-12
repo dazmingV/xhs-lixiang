@@ -3,7 +3,7 @@ import { lstat, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/pro
 import path from "node:path";
 import sharp from "sharp";
 import type { ImageRecord } from "./image-record.ts";
-import { publicCreation } from "./image-record.ts";
+import { preparationVersion, publicCreation } from "./image-record.ts";
 import { imageEditModel, modelscopeToken, visionJSON, submitImageEdit, backgroundStatus, downloadBackground, ModelScopeRejection } from "./modelscope.ts";
 import { creationPrompt, planningInstruction, selectEditSize, validateIntent } from "./vehicle-profile.ts";
 import { selectReferences } from "./reference-search.ts";
@@ -213,9 +213,16 @@ export async function regenerateCreation(id: string, sourceId: string): Promise<
   return { record: next, created: true };
 }
 
-export async function generateCreation(id: string) {
+export async function generateCreation(id: string, confirmation: { version: string; prompt: string }) {
   const record = await read(id);
   if (record.creation!.status !== "PREPARED") return record;
+  if (!confirmation || confirmation.version !== preparationVersion(record) || record.model !== imageEditModel) {
+    throw new CreationError("准备内容已变化，请刷新并重新核对。", 409);
+  }
+  if (typeof confirmation.prompt !== "string" || !confirmation.prompt.trim() || confirmation.prompt.length > 6000) {
+    throw new CreationError("完整提示词须为 1 至 6000 字。");
+  }
+  record.prompt = confirmation.prompt;
   try { await modelscopeToken(); } catch { throw new CreationError("魔搭凭据无法读取，参考和提示词已保留。", 503); }
   // Validate saved reference bytes before acquiring the one-way submission lock.
   const references = await readVerifiedReferences(id, record);

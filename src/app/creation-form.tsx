@@ -15,9 +15,11 @@ export default function CreationForm({
   provider,
   incomingDescription,
   onRecord,
+  onChange,
 }: {
   provider: ProviderStatus;
   incomingDescription?: { text: string; seq: number };
+  onChange: () => void;
   onRecord: (record: ImageRecord) => void;
 }) {
   const [description, setDescription] = useState("");
@@ -38,14 +40,16 @@ export default function CreationForm({
 
   useEffect(() => {
     if (!incomingDescription?.text) return;
+    onChange();
     setDescription(incomingDescription.text);
     requestId.current = null;
     setIsError(false);
-    setMessage("已从文案配图方案带入画面描述；仅确认点击下方按钮才会提交图片生成。");
+    setMessage("已从文案配图方案带入画面描述；准备完成后还需确认生图。");
     try { window.sessionStorage.setItem(DRAFT_KEY, incomingDescription.text); } catch { /* ignore */ }
   }, [incomingDescription]);
 
   function updateDescription(value: string) {
+    onChange();
     setDescription(value);
     requestId.current = null;
     setMessage("");
@@ -57,6 +61,7 @@ export default function CreationForm({
   }
 
   function updateImage(file: File | null) {
+    onChange();
     setImage(file);
     requestId.current = null;
     setMessage("");
@@ -77,6 +82,7 @@ export default function CreationForm({
       setMessage("请输入 1 至 2000 字的画面描述。");
       return;
     }
+    onChange();
     submitting.current = true;
     setBusy(true);
     setMessage("正在解析需求并核对真实参考图……");
@@ -87,8 +93,8 @@ export default function CreationForm({
       body.set("id", requestId.current);
       body.set("description", trimmed);
       if (image) body.set("image", image);
-      let response = await fetch("/api/creation", { method: "POST", body });
-      let data = await response.json();
+      const response = await fetch("/api/creation", { method: "POST", body });
+      const data = await response.json();
       if (!response.ok) throw new Error(data.error || "参考准备未完成，描述已保留。");
       onRecord(data.record);
 
@@ -99,32 +105,9 @@ export default function CreationForm({
         return;
       }
 
-      if (status === "PREPARED") {
-        setMessage("参考图已就绪，正在提交 1 张图片编辑……");
-        response = await fetch("/api/creation", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: requestId.current, action: "generate" }),
-        });
-        data = await response.json();
-        if (!response.ok) throw new Error(data.error || "提交结果未确认，请查看下方状态，不要重复新建生成。");
-        onRecord(data.record);
-      }
-
-      const finalStatus = data.record?.creation?.status;
-      if (finalStatus === "PENDING") {
-        setIsError(false);
-        setMessage("已提交 1 张图片编辑任务，下方将自动跟进进度；刷新页面不会重复生成。");
-      } else if (finalStatus === "FAILED") {
-        setIsError(true);
-        setMessage(data.record.creation.error || "模型未完成本次生成，输入、参考和提示词均已保留。");
-      } else if (finalStatus === "UNKNOWN") {
-        setIsError(true);
-        setMessage(data.record.creation.error || "提交结果未知，请到魔搭核对；系统不会自动重发。");
-      } else {
-        setIsError(false);
-        setMessage("任务已保存，请在下方查看最新状态与提示词。");
-      }
+      setMessage(status === "PREPARED"
+        ? "请在下方核对参考图、提示词和尺寸，确认后才会生图。"
+        : "已找到对应记录，请查看下方状态。");
       // Keep requestId until user edits input so accidental repeat submits stay idempotent.
     } catch (cause) {
       setIsError(true);
@@ -192,9 +175,9 @@ export default function CreationForm({
         </label>
         <div className="submit-row">
           <button className="copy-button" type="submit" disabled={busy || provider.state === "missing"}>
-            {busy ? "正在处理……" : "生成 1 张图片"}
+            {busy ? "正在处理……" : "准备参考图与提示词"}
           </button>
-          <span className="submit-hint">每次生成 1 张；提交会将选定参考图与描述发送给魔搭（{provider.model ?? "Qwen/Qwen-Image-Edit"}）。</span>
+          <span className="submit-hint">准备时会将描述和上传图的缩略图发给魔搭分析，可能联网查找实拍参考。此步不提交生图。</span>
         </div>
         {message && (
           <p className={`form-feedback${isError ? " feedback-error" : ""}`} role={isError ? "alert" : "status"} aria-live="polite">

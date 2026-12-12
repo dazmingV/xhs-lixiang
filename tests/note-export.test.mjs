@@ -212,3 +212,65 @@ test("missing, invalid version, or symlink image fails export cleanly without re
   await symlink(outside, imgPath);
   assert.equal((await exportGET(new Request(`http://localhost:3217/api/notes/export?id=${noteId}`))).status, 500);
 });
+
+test("restore known legacy pairs including title and no-image state, reject stale tabs and invalid images", async () => {
+  const id = randomUUID();
+  const original = JSON.parse(await readFile(path.join(noteDir, "record.json")));
+  const folder = path.join(sandbox, "data/notes", id);
+  await mkdir(folder);
+  const legacy = { ...original, id, pairs: undefined, adoptedVersionId: version1Id, imageWorkId: imageIdA };
+  await writeFile(path.join(folder, "record.json"), JSON.stringify(legacy));
+  const change = (revision, data) => notesPOST(postNote({ ...data, id, revision }));
+  const read = async () => (await (await notesGET(new Request("http://localhost/api/notes?id=" + id))).json()).note;
+  const unlink = { action: "link-image", imageWorkId: null };
+  assert.equal((await change(0, unlink)).status, 200);
+  const [old, none] = (await read()).pairs;
+  assert.equal(old.imageId, imageIdA);
+  assert.equal(none.imageId, null);
+  assert.equal((await change(0, unlink)).status, 409);
+  assert.equal((await change(2, { action: "adopt", versionId: version1Id, selectedTitleIndex: 2 })).status, 200);
+  assert.equal((await change(3, { action: "restore-pair", pairId: old.id })).status, 200);
+  const restored = await read();
+  assert.equal(restored.pairs.length, 4);
+  assert.equal(restored.imageWorkId, imageIdA);
+  assert.equal(restored.versions[0].selectedTitleIndex, 0);
+  const url = `http://localhost/api/notes/export?id=${id}&versionId=${version1Id}&imageId=${imageIdA}`;
+  assert.equal((await exportGET(new Request(url + "&revision=3"))).status, 409);
+  assert.equal((await exportGET(new Request(url + "&revision=4"))).status, 200);
+  assert.equal((await change(4, { action: "restore-pair", pairId: randomUUID() })).status, 404);
+  assert.equal((await change(4, { action: "restore-pair", pairId: none.id })).status, 200);
+  assert.equal((await exportGET(new Request(url))).status, 409);
+  assert.equal((await read()).imageWorkId, undefined);
+});
+
+test("image changes made while the model is busy survive a revision", async () => {
+  const id = randomUUID();
+  const original = JSON.parse(await readFile(path.join(noteDir, "record.json")));
+  const dir = path.join(sandbox, "data/notes", id);
+  await mkdir(dir);
+  await writeFile(path.join(dir, "record.json"), JSON.stringify({
+    ...original, id, pairs: undefined, imageWorkId: undefined, adoptedVersionId: version1Id,
+  }));
+  const oldFetch = globalThis.fetch;
+  const key = process.env.MODELSCOPE_API_KEY;
+  process.env.MODELSCOPE_API_KEY = "local-mock-only";
+  try {
+    globalThis.fetch = async () => {
+      const linked = await notesPOST(postNote({ action: "link-image", id, imageWorkId: imageIdA, revision: 0 }));
+      assert.equal(linked.status, 200);
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ body: "新正文" }) } }] });
+    };
+    const response = await notesPOST(postNote({
+      action: "revise", id, revision: 0, baseVersionId: version1Id, scope: "body", instruction: "改正文",
+    }));
+    assert.equal(response.status, 200);
+    const { note } = await response.json();
+    assert.equal(note.imageWorkId, imageIdA);
+    assert.equal(note.versions.at(-1).body, "新正文");
+    assert.deepEqual(note.pairs.map(p => p.imageId), [null, imageIdA, imageIdA]);
+  } finally {
+    if (key === undefined) delete process.env.MODELSCOPE_API_KEY;
+    else process.env.MODELSCOPE_API_KEY = key;
+    globalThis.fetch = oldFetch;
+  }
+});

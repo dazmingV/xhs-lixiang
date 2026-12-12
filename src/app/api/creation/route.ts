@@ -20,7 +20,10 @@ export async function POST(request: Request) {
       let data;
       try { data = await request.json(); } catch { throw new CreationError("JSON 格式无效。"); }
       if (!data || typeof data.id !== "string") throw new CreationError("请求参数无效。");
-      if (data.action === "generate") return json({ record: await generateCreation(data.id) });
+      if (data.action === "generate") {
+        if (typeof data.version !== "string" || typeof data.prompt !== "string") throw new CreationError("请核对准备内容后再确认生成。");
+        return json({ record: await generateCreation(data.id, { version: data.version, prompt: data.prompt }) });
+      }
       if (data.action === "regenerate" && typeof data.sourceId === "string") {
         const result = await regenerateCreation(data.id, data.sourceId);
         return json({ record: result.record }, result.created ? 201 : 200);

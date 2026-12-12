@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { ImageRecord } from "@/lib/image-record";
+import { preparationVersion, type ImageRecord } from "@/lib/image-record";
 import CreationForm, { type ProviderStatus } from "./creation-form";
 
 const SELECTED_KEY = "xhs_lixiang_selected_work_v1";
@@ -49,8 +49,8 @@ function promptMeta(record: ImageRecord): { heading: string; note: string } {
     }
     if (status === "PREPARED") {
       return {
-        heading: "待提交的生图提示词（尚未提交模型）",
-        note: "参考与提示词已准备但尚未发起生成；点击“继续提交当前任务”后才会提交并锁定。",
+        heading: "核对生图提示词",
+        note: "可以直接修改下方提示词。核对参考图和参数后，点击「确认生成 1 张」提交。",
       };
     }
     return {
@@ -94,6 +94,10 @@ export default function ImageWorkspace({
 
   const selected = records.find((record) => record.id === selectedId);
   const status = selected?.creation?.status ?? selected?.remix?.status;
+  const [promptDraft, setPromptDraft] = useState<string | null>(null);
+  const [reviewClosed, setReviewClosed] = useState(false);
+  const prepared = selected?.creation?.status === "PREPARED";
+  const promptText = prepared ? promptDraft ?? selected.prompt : selected?.prompt ?? "";
   const hasResult = !status || status === "SUCCEED";
   const shownVariant = selected?.creation && !hasResult
     ? "reference"
@@ -110,6 +114,8 @@ export default function ImageWorkspace({
     : (selected && !selected.reused && isCompleted(selected) ? selected.id : reusableRecords[0]?.id ?? "");
 
   function selectRecord(id: string) {
+    setReviewClosed(false);
+    setPromptDraft(null);
     setSelectedId(id);
     setCopyMessage("");
     setImageFailed(false);
@@ -121,6 +127,8 @@ export default function ImageWorkspace({
 
   function upsert(record: ImageRecord) {
     setRecords((current) => [record, ...current.filter((item) => item.id !== record.id)]);
+    setReviewClosed(false);
+    setPromptDraft(null);
     setSelectedId(record.id);
     setLoading(false);
     setError("");
@@ -237,14 +245,14 @@ export default function ImageWorkspace({
   }
 
   async function submitPreparedTask() {
-    if (!selected?.creation || selected.creation.status !== "PREPARED" || acting) return;
+    if (!selected?.creation || selected.creation.status !== "PREPARED" || acting || reviewClosed) return;
     setActing(true);
     setJobMessage("正在提交当前已准备的任务（1 张）……");
     try {
       const response = await fetch("/api/creation", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: selected.id, action: "generate" }),
+        body: JSON.stringify({ id: selected.id, action: "generate", prompt: promptText, version: preparationVersion(selected) }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "提交未完成，已保留原准备内容。");
@@ -267,26 +275,16 @@ export default function ImageWorkspace({
     regenRequestId.current ??= crypto.randomUUID();
     const newId = regenRequestId.current;
     try {
-      let response = await fetch("/api/creation", {
+      const response = await fetch("/api/creation", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "regenerate", id: newId, sourceId: selected.id }),
       });
-      let data = await response.json();
+      const data = await response.json();
       if (!response.ok) throw new Error(data.error || "未能创建重新生成版本，旧记录未改动。");
       upsert(data.record);
 
-      if (data.record?.creation?.status === "PREPARED") {
-        setJobMessage("新版本快照已保存，正在提交 1 张图片编辑……");
-        response = await fetch("/api/creation", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "generate", id: newId }),
-        });
-        data = await response.json();
-        if (!response.ok) throw new Error(data.error || "新版本已保留为待提交状态，可点击继续提交。");
-        upsert(data.record);
-      }
+      setJobMessage("新版本已准备，请核对提示词后再确认生成。");
     } catch (cause) {
       setJobMessage(cause instanceof Error ? cause.message : "重新生成中断，旧版本未受影响。");
     } finally {
@@ -338,7 +336,7 @@ export default function ImageWorkspace({
     }
   }
 
-  const form = <CreationForm provider={provider} incomingDescription={incomingDescription} onRecord={upsert} />;
+  const form = <CreationForm provider={provider} incomingDescription={incomingDescription} onRecord={upsert} onChange={() => setReviewClosed(true)} />;
   if (loading) return <>{form}<p className="workspace-message" role="status">正在读取图片记录……</p></>;
   if (error) return <>{form}<p className="workspace-message" role="alert">{error}</p></>;
   if (!selected) return <>{form}<p className="workspace-message">还没有图片记录。输入画面描述（参考图可选）即可创建第一条记录。</p></>;
@@ -346,7 +344,7 @@ export default function ImageWorkspace({
   const meta = promptMeta(selected);
   const canRegenerate = !!selected.creation
     && selected.creation.references.length > 0
-    && !["PREPARING", "SUBMITTING", "PENDING"].includes(selected.creation.status);
+    && !["PREPARED", "PREPARING", "SUBMITTING", "PENDING"].includes(selected.creation.status);
 
   return (
     <>
@@ -401,9 +399,9 @@ export default function ImageWorkspace({
                 disabled={acting || provider.state === "missing"}
                 onClick={regenerateCurrent}
               >
-                {acting ? "正在处理……" : "重新生成一张（沿用当前描述与参考）"}
+                {acting ? "正在处理……" : "准备新版本（复用参考）"}
               </button>
-              <p className="panel-description">创建新版本并提交 1 张生成，复用当前参考快照，不覆盖当前记录。</p>
+              <p className="panel-description">沿用当前描述和参考图，核对后再生成。</p>
             </div>
           )}
         </div>
@@ -411,7 +409,7 @@ export default function ImageWorkspace({
         <div className="prompt-panel">
           <div className="panel-header">
             <h2>{meta.heading}</h2>
-            <button className="copy-button" type="button" disabled={copying} onClick={() => copyPrompt(selected.prompt)}>
+            <button className="copy-button" type="button" disabled={copying} onClick={() => copyPrompt(promptText)}>
               {copying ? "复制中……" : "复制提示词"}
             </button>
           </div>
@@ -441,16 +439,6 @@ export default function ImageWorkspace({
                 <p>版本来源：重新生成自版本 {selected.creation.regeneratedFrom.slice(0, 8)}（复用其参考快照）</p>
               )}
               <div className="status-actions">
-                {selected.creation && status === "PREPARED" && (
-                  <button
-                    className="copy-button"
-                    type="button"
-                    disabled={acting || provider.state === "missing"}
-                    onClick={submitPreparedTask}
-                  >
-                    {acting ? "正在提交……" : "继续提交当前任务（1 张）"}
-                  </button>
-                )}
                 {["PREPARING", "SUBMITTING", "PENDING"].includes(status) && (
                   <button className="plain-button" type="button" disabled={acting} onClick={pollCurrentTask}>
                     {acting ? "正在查询……" : "继续查询同一任务"}
@@ -467,8 +455,10 @@ export default function ImageWorkspace({
           <textarea
             className="prompt-text"
             aria-label={meta.heading}
-            value={selected.prompt}
-            readOnly
+            value={promptText}
+            maxLength={6000}
+            onChange={event => { setPromptDraft(event.target.value); setCopyMessage(""); }}
+            readOnly={!prepared || acting || reviewClosed}
             rows={7}
             spellCheck={false}
           />
@@ -521,10 +511,26 @@ export default function ImageWorkspace({
           )}
           <dl className="image-details">
             <div><dt>生成模型</dt><dd>{selected.model}</dd></div>
-            <div><dt>输出尺寸</dt><dd>{selected.width} × {selected.height}</dd></div>
+            {hasResult && <div><dt>输出尺寸</dt><dd>{selected.width} × {selected.height}</dd></div>}
             <div><dt>生成参数</dt><dd>尺寸：{selected.parameters.size}；质量：{selected.parameters.quality}</dd></div>
             <div><dt>参考图片</dt><dd>{selected.referenceImages.length ? selected.referenceImages.join("、") : "无，本次为文生图"}</dd></div>
           </dl>
+          {prepared && (reviewClosed ? (
+            <p className="panel-description">当前确认已取消。修改描述或参考后请重新准备，也可以从历史记录选择原任务重新核对。</p>
+          ) : (
+            <div className="action-bar">
+              <p className="panel-description">将以上提示词和 {selected.creation!.references.length} 张参考图发送给魔搭，生成 1 张图片，可能消耗额度。</p>
+              <div className="status-actions">
+                <button className="copy-button" type="button"
+                  disabled={acting || !promptText.trim() || provider.state !== "readable" || imageFailed}
+                  onClick={submitPreparedTask}>{acting ? "正在提交……" : "确认生成 1 张"}</button>
+                <button className="plain-button" type="button" disabled={acting} onClick={() => {
+                  setReviewClosed(true);
+                  setPromptDraft(null);
+                }}>取消本次确认</button>
+              </div>
+            </div>
+          ))}
           <p className="panel-description">换用其他 AI 时需自行适配其参数；有参考图的记录还需上传对应图片，生成效果可能不同。</p>
 
           <details className="history">
