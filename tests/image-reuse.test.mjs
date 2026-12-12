@@ -1,3 +1,4 @@
+import sharp from "sharp";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile, readdir, symlink } from "node:fs/promises";
@@ -14,7 +15,7 @@ globalThis.fetch = () => { throw new Error("Local reuse must not access the netw
 after(async () => { globalThis.fetch = originalFetch; process.chdir(project); await rm(sandbox, { recursive: true, force: true }); });
 const sourceId = randomUUID(), id = randomUUID();
 const directory = (id) => path.join(sandbox, "data/works", id);
-const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XoZwAAAAASUVORK5CYII=", "base64");
+const png = await sharp({ create: { width: 1, height: 1, channels: 3, background: "#384f39" } }).png().toBuffer();
 const source = { id: sourceId, createdAt: "2026-12-10T00:00:00Z", model: "test/original", prompt: "  历史实际提示词\n逐字保留。  ", width: 1, height: 1, parameters: { size: "1x1", quality: "default" }, referenceImages: [] };
 await mkdir(directory(sourceId), { recursive: true });
 const sourceJSON = JSON.stringify(source);

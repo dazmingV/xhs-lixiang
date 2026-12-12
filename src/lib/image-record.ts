@@ -1,6 +1,6 @@
 export type CreationReference = {
   file: string; label: string; width: number; height: number; sha256: string;
-  source: "upload" | "catalog" | "web-search"; sourcePage?: string; originalUrl?: string;
+  source: "upload" | "catalog" | "web-search" | "generated"; sourcePage?: string; originalUrl?: string;
   role: "subject" | "interior-guide" | "view-guide"; view: string; notes: string;
 };
 export type ImageCreation = {
@@ -10,6 +10,9 @@ export type ImageCreation = {
 };
 
 export type ImageRecord = {
+  source?: "conversation" | "modelscope";
+  review?: string;
+  sourceWorkId?: string;
   id: string;
   createdAt: string;
   model: string;
@@ -34,6 +37,21 @@ export type ImageRecord = {
   };
 };
 
+export function imageOrigin(record: ImageRecord) {
+  if (record.source === "conversation" || record.model.startsWith("OpenAI image_gen")) return "对话生图";
+  if (record.source === "modelscope" || record.creation?.taskId || record.remix?.taskId) return "网页魔搭";
+  return "来源未记录";
+}
+
+export function publicImageDetails(record: ImageRecord) {
+  return {
+    ...(record.source === "conversation" || record.source === "modelscope" ? { source: record.source } : {}),
+    ...(typeof record.review === "string" ? { review: record.review.slice(0, 2000) } : {}),
+    ...(typeof record.sourceWorkId === "string" && /^[a-f0-9-]{36}$/i.test(record.sourceWorkId)
+      ? { sourceWorkId: record.sourceWorkId } : {}),
+  };
+}
+
 export function publicCreation(value: unknown): ImageCreation | undefined {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object") throw new Error("Invalid creation metadata");
@@ -46,7 +64,7 @@ export function publicCreation(value: unknown): ImageCreation | undefined {
     || (data.regeneratedFrom !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data.regeneratedFrom))) throw new Error("Invalid creation metadata");
   const references = data.references.map((item, index) => {
     if (!item || item.file !== `reference-${index}.png` || typeof item.label !== "string" || typeof item.notes !== "string"
-      || typeof item.view !== "string" || !["upload", "catalog", "web-search"].includes(item.source)
+      || typeof item.view !== "string" || !["upload", "catalog", "web-search", "generated"].includes(item.source)
       || !["subject", "interior-guide", "view-guide"].includes(item.role) || !/^[a-f0-9]{64}$/.test(item.sha256)
       || ![item.width, item.height].every((n) => Number.isInteger(n) && n > 0 && n <= 1600)) throw new Error("Invalid reference metadata");
     for (const url of [item.sourcePage, item.originalUrl]) if (url !== undefined && (typeof url !== "string" || !url.startsWith("https://"))) throw new Error("Invalid reference URL");

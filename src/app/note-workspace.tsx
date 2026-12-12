@@ -1,7 +1,9 @@
 "use client";
 
+import ImageWarnings, { type ImageWarning } from "./image-warnings";
+
 import { useEffect, useLayoutEffect, useState } from "react";
-import type { ImageRecord } from "@/lib/image-record";
+import { imageOrigin, type ImageRecord } from "@/lib/image-record";
 import type { NoteVersion, NoteRecord, NoteReviseScope } from "@/lib/note-record";
 import { formatCopyableNote } from "@/lib/note-typography";
 import { defaultVehicle } from "@/lib/vehicle-profile";
@@ -15,7 +17,8 @@ const draftKey = (id: string) => `xhs_lixiang_draft_${id}`;
 const SOURCE_LABEL: Record<string, string> = {
   generate: "首次生成",
   revise: "自然语言改稿",
-  manual: "手动编辑",
+  manual: "手动录入",
+  conversation: "对话导入",
 };
 
 const SCOPE_LABEL: Record<NoteReviseScope, string> = {
@@ -49,6 +52,7 @@ export default function NoteWorkspace({
   const [notes, setNotes] = useState<NoteRecord[]>([]);
   const [images, setImages] = useState<ImageRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [imageWarnings, setImageWarnings] = useState<ImageWarning[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [provider, setProvider] = useState<ProviderStatus>({
@@ -61,6 +65,8 @@ export default function NoteWorkspace({
   const [feelings, setFeelings] = useState("");
   const [vehicle, setVehicle] = useState(defaultVehicle);
   const [style, setStyle] = useState("自然口语、有真实细节、不要广告腔");
+  const [manual, setManual] = useState(true);
+  const [entry, setEntry] = useState({ id: "", title: "", body: "", topics: "" });
   const [generating, setGenerating] = useState(false);
   const [formMessage, setFormMessage] = useState("");
   const [formError, setFormError] = useState(false);
@@ -93,7 +99,7 @@ export default function NoteWorkspace({
   const [draftBase, setDraftBase] = useState("");
   const [conflict, setConflict] = useState<NoteVersion | null>(null);
   const busy = acting || generating || linking;
-  const locked = busy || (storageError && (dirty || !!topic || !!feelings || vehicle !== defaultVehicle || style !== "自然口语、有真实细节、不要广告腔"));
+  const locked = busy || (storageError && (dirty || !!entry.body || !!entry.title || !!topic || !!feelings || vehicle !== defaultVehicle || style !== "自然口语、有真实细节、不要广告腔"));
   useLayoutEffect(() => onLock(locked), [locked, onLock]);
 
   const selected = notes.find((item) => item.id === selectedId) ?? null;
@@ -119,7 +125,12 @@ export default function NoteWorkspace({
   useEffect(() => {
     try {
       const saved = sessionStorage.getItem(INPUT_KEY);
-      if (saved) fillInput(JSON.parse(saved));
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        fillInput(parsed);
+        if (parsed.entry) setEntry(parsed.entry);
+        setManual(parsed.manual ?? !(parsed.topic || parsed.feelings));
+      }
     } catch { setStorageError(true); }
     setInputReady(true);
   }, []);
@@ -127,7 +138,7 @@ export default function NoteWorkspace({
   useLayoutEffect(() => {
     if (!inputReady) return;
     try {
-      sessionStorage.setItem(INPUT_KEY, JSON.stringify({ topic, feelings, vehicle, style }));
+      sessionStorage.setItem(INPUT_KEY, JSON.stringify({ topic, feelings, vehicle, style, entry, manual }));
       if (dirty && selectedId) {
         sessionStorage.setItem(draftKey(selectedId), JSON.stringify({
           draftBase, titles, selectedTitleIndex, body, topicsText, imageIdea,
@@ -135,7 +146,7 @@ export default function NoteWorkspace({
       }
       setStorageError(false);
     } catch { setStorageError(true); }
-  }, [inputReady, topic, feelings, vehicle, style, dirty, selectedId, draftBase, titles, selectedTitleIndex, body, topicsText, imageIdea]);
+  }, [inputReady, entry, manual, topic, feelings, vehicle, style, dirty, selectedId, draftBase, titles, selectedTitleIndex, body, topicsText, imageIdea]);
 
   function syncEditorFromNote(record: NoteRecord, clear = false) {
     const ver = record.versions.find(v => v.id === record.adoptedVersionId)!;
@@ -160,6 +171,7 @@ export default function NoteWorkspace({
   function reuseInput(record: NoteRecord) {
     if ((topic || feelings || vehicle !== defaultVehicle || style !== "自然口语、有真实细节、不要广告腔")
       && !window.confirm("用这篇作品的原始素材替换上方输入？来源作品不会改变。")) return;
+    setManual(false);
     fillInput(record.input);
     setFormError(false);
     setFormMessage("已带入原始素材，生成时将另存新作品。");
@@ -167,7 +179,10 @@ export default function NoteWorkspace({
   }
 
   function upsertNote(record: NoteRecord) {
+    setLinkMessage("");
+    setCopyMessage("");
     setNotes((current) => [record, ...current.filter((item) => item.id !== record.id)]);
+    window.history.replaceState(null, "", "?note=" + record.id);
     setSelectedId(record.id);
     syncEditorFromNote(record, true);
     setError("");
@@ -176,6 +191,7 @@ export default function NoteWorkspace({
 
   function selectNote(record: NoteRecord) {
     if (locked) return;
+    window.history.replaceState(null, "", "?note=" + record.id);
     setSelectedId(record.id);
     syncEditorFromNote(record);
     setEditorMessage("");
@@ -211,6 +227,9 @@ export default function NoteWorkspace({
         if (imagesRes.ok) {
           const imagesData = await imagesRes.json();
           setImages(imagesData.records ?? []);
+          setImageWarnings(imagesData.warnings ?? []);
+        } else {
+          setImageWarnings([{ id: "图片库", reason: "读取失败，请检查作品目录。" }]);
         }
 
         const readable = notesData.configStatus === "readable" || notesData.providerConfigured === true;
@@ -226,7 +245,11 @@ export default function NoteWorkspace({
         setWarnings(notesData.warnings ?? []);
         let storedId: string | null = null;
         try { storedId = window.sessionStorage.getItem(SELECTED_NOTE_KEY); } catch { /* ignore */ }
-        const initial = list.find((n) => n.id === storedId) ?? list[0] ?? null;
+        const requested = new URLSearchParams(window.location.search).get("note");
+        const initial = requested === null
+          ? list.find(n => n.id === storedId) ?? list[0]
+          : list.find(n => n.id === requested);
+        if (requested !== null && !initial) setError("链接中的作品不存在或无法读取。");
         if (initial) {
           setSelectedId(initial.id);
           syncEditorFromNote(initial);
@@ -246,6 +269,31 @@ export default function NoteWorkspace({
   async function handleGenerate(event: React.FormEvent) {
     event.preventDefault();
     if (busy || (storageError && dirty)) return;
+    if (manual) {
+      const id = entry.id || crypto.randomUUID();
+      setEntry({ ...entry, id });
+      setGenerating(true);
+      setFormError(false);
+      setFormMessage("正在保存到本机……");
+      try {
+        const response = await fetch("/api/notes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "create", id, titles: [entry.title], body: entry.body, topics: parseTopicsInput(entry.topics) }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "保存未完成。");
+        upsertNote(data.note);
+        setEntry({ id: "", title: "", body: "", topics: "" });
+        setEditorMessage("");
+        setLinkMessage("");
+        setFormMessage("已保存到本机，可在下方关联配图。");
+      } catch (cause) {
+        setFormError(true);
+        setFormMessage(cause instanceof Error ? cause.message : "保存失败，输入已保留。");
+      } finally { setGenerating(false); }
+      return;
+    }
     if (provider.state === "missing") {
       setFormError(true);
       setFormMessage("服务端尚未配置魔搭凭据，暂时无法生成新文案。");
@@ -294,7 +342,7 @@ export default function NoteWorkspace({
         body: JSON.stringify({
           action: "save", revision,
           id: selected.id,
-          titles: titles.map((t) => t.trim()),
+          titles,
           selectedTitleIndex,
           body,
           topics: parseTopicsInput(topicsText),
@@ -440,72 +488,91 @@ export default function NoteWorkspace({
       <section className="remix-setup" aria-labelledby="note-create-title">
         <div className="panel-header">
           <h2 id="note-create-title">文案创作</h2>
-          <span className={`config-badge config-${provider.state}`}>
-            {provider.state === "loading" && "正在检查模型配置"}
-            {provider.state === "readable" && "凭据可读取（未验额度）"}
-            {provider.state === "missing" && "未配置模型凭据"}
-            {provider.state === "error" && "配置检查失败"}
-          </span>
+          <div className="status-actions" role="group" aria-label="文案创建方式">
+            {["手动新建", "魔搭起草"].map((label, i) => (
+              <button type="button" key={label} className="plain-button" disabled={busy}
+                aria-pressed={manual === (i === 0)}
+                onClick={() => { setManual(i === 0); setFormMessage(""); }}>{label}</button>
+            ))}
+          </div>
         </div>
-        <p className="panel-description">
-          围绕真实用车经历起草 3 个标题候选、一篇正文、话题建议和同主题配图方案。不会编造里程、能耗、费用或未提及的家庭经历；文案操作不会触发图片生成。
-        </p>
-        <p className={`config-note config-${provider.state}`} role={provider.state === "missing" || provider.state === "error" ? "alert" : "status"}>
-          {provider.note}
-        </p>
         <form onSubmit={handleGenerate}>
-          <label className="field">
-            创作主题（必填）
-            <input
-              required
-              maxLength={300}
-              disabled={generating}
-              value={topic}
-              placeholder="例如：周末带理想 L6 湖边露营，装东西和收拾装备的真实感受"
-              onChange={(event) => setTopic(event.target.value)}
-            />
-          </label>
-          <label className="field">
-            真实感受与经历（必填）
-            <textarea
-              required
-              maxLength={2000}
-              rows={4}
-              disabled={generating}
-              value={feelings}
-              placeholder="写下具体发生的事、喜欢或不满意的细节；缺少的事实会单列成待确认项，不会替你编造。"
-              onChange={(event) => setFeelings(event.target.value)}
-            />
-          </label>
-          <div className="scene-fields">
+          {manual ? <>
+            <p className="panel-description">粘贴已有文案或直接写作。保存到本机，不调用模型。</p>
+            <label className="field">作品标题
+              <input required maxLength={200} value={entry.title} disabled={generating}
+                onChange={e => setEntry({ ...entry, id: "", title: e.target.value })} />
+            </label>
+            <label className="field">作品正文
+              <textarea required rows={6} maxLength={8000} value={entry.body} disabled={generating}
+                onChange={e => setEntry({ ...entry, id: "", body: e.target.value })} />
+            </label>
+            <label className="field">话题（可选，空格分隔）
+              <input maxLength={400} value={entry.topics} disabled={generating}
+                onChange={e => setEntry({ ...entry, id: "", topics: e.target.value })} />
+            </label>
+            <div className="submit-row">
+              <button className="copy-button" type="submit" disabled={busy || loading || (storageError && dirty)}>
+                {generating ? "正在保存……" : "保存新作品"}
+              </button>
+              <button className="plain-button" type="button" disabled={busy}
+                onClick={() => { setManual(false); setFormMessage(""); }}>取消</button>
+            </div>
+          </> : <>
+            <p className={`config-note config-${provider.state}`} role="status">{provider.note}</p>
             <label className="field">
-              车辆信息（默认沿用已核对档案）
+              创作主题（必填）
               <input
+                required
                 maxLength={300}
                 disabled={generating}
-                value={vehicle}
-                onChange={(event) => setVehicle(event.target.value)}
+                value={topic}
+                placeholder="例如：周末带理想 L6 湖边露营，装东西和收拾装备的真实感受"
+                onChange={(event) => setTopic(event.target.value)}
               />
             </label>
             <label className="field">
-              表达偏好（可选）
-              <input
-                maxLength={300}
+              真实感受与经历（必填）
+              <textarea
+                required
+                maxLength={2000}
+                rows={4}
                 disabled={generating}
-                value={style}
-                placeholder="例如：口语自然、简短、不夸张"
-                onChange={(event) => setStyle(event.target.value)}
+                value={feelings}
+                placeholder="写下具体发生的事、喜欢或不满意的细节；缺少的事实会单列成待确认项，不会替你编造。"
+                onChange={(event) => setFeelings(event.target.value)}
               />
             </label>
-          </div>
-          <div className="submit-row">
-            <button className="copy-button" type="submit" disabled={busy || (storageError && dirty) || loading || provider.state === "missing"}>
-              {generating ? "正在生成文案……" : "生成文案"}
-            </button>
-            <span className="submit-hint">
-              使用文本模型 {provider.model ?? "Qwen/Qwen3.5-35B-A3B"}；只保存文字版本，不触发生图。
-            </span>
-          </div>
+            <div className="scene-fields">
+              <label className="field">
+                车辆信息（默认沿用已核对档案）
+                <input
+                  maxLength={300}
+                  disabled={generating}
+                  value={vehicle}
+                  onChange={(event) => setVehicle(event.target.value)}
+                />
+              </label>
+              <label className="field">
+                表达偏好（可选）
+                <input
+                  maxLength={300}
+                  disabled={generating}
+                  value={style}
+                  placeholder="例如：口语自然、简短、不夸张"
+                  onChange={(event) => setStyle(event.target.value)}
+                />
+              </label>
+            </div>
+            <div className="submit-row">
+              <button className="copy-button" type="submit" disabled={busy || (storageError && dirty) || loading || provider.state === "missing"}>
+                {generating ? "正在生成文案……" : "生成文案"}
+              </button>
+              <span className="submit-hint">
+                使用文本模型 {provider.model ?? "Qwen/Qwen3.5-35B-A3B"}；只保存文字版本，不触发生图。
+              </span>
+            </div>
+          </>}
           {formMessage && (
             <p className={`form-feedback${formError ? " feedback-error" : ""}`} role={formError ? "alert" : "status"} aria-live="polite">
               {formMessage}
@@ -515,6 +582,7 @@ export default function NoteWorkspace({
       </section>
 
       {storageError && <p role="alert" className="workspace-message">浏览器暂存失败，请先保存或复制内容再离开。</p>}
+      <ImageWarnings warnings={imageWarnings} />
       {warnings.length > 0 && <details className="history">
         <summary>有 {warnings.length} 篇记录无法读取，其他作品仍可使用</summary>
         {warnings.map(w => <p key={w.id}>{w.id} · {w.reason}</p>)}
@@ -522,9 +590,9 @@ export default function NoteWorkspace({
       {loading ? (
         <p className="workspace-message" role="status">正在读取已保存文案……</p>
       ) : error ? (
-        <p className="workspace-message" role="alert">{error}</p>
+        <p className="workspace-message" role="alert">{error} <a href="/?tab=notes">返回文案列表</a></p>
       ) : !selected || !adopted ? (
-        <p className="workspace-message">{warnings.length ? "暂无可读取的作品，请检查上方异常记录。" : "还没有已保存的文案。填写主题和真实感受即可起草第一篇笔记。"}</p>
+        <p className="workspace-message">{warnings.length ? "暂无可读取的作品，请检查上方异常记录。" : "还没有已保存的文案。可以手动新建或用魔搭起草。"}</p>
       ) : (
         <section className="note-workspace" aria-label="文案编辑、配图关联与导出">
           <div className="prompt-panel">
@@ -554,7 +622,7 @@ export default function NoteWorkspace({
               <summary>查看原始素材</summary>
               <div className="version-card">
                 <p>主题　{selected.input.topic}</p>
-                <p style={{whiteSpace: "pre-wrap"}}>真实感受　{selected.input.feelings}</p>
+                <p style={{whiteSpace: "pre-wrap"}}>真实感受　{selected.input.feelings || "未填写"}</p>
                 <p>车辆　{selected.input.vehicle || "未填写"}</p>
                 <p>风格　{selected.input.style || "未填写"}</p>
                 <button className="plain-button" disabled={busy} onClick={() => reuseInput(selected)}>基于此作品继续创作</button>
@@ -577,7 +645,7 @@ export default function NoteWorkspace({
             )}
 
             <div className="title-candidates">
-              <span className="field-label">3 个标题候选（点选作为采用标题，可直接修改）</span>
+              <span className="field-label">{titles.length} 个标题（可点选或编辑）</span>
               {titles.map((item, idx) => (
                 <div className="title-row" key={idx}>
                   <input
@@ -663,7 +731,8 @@ export default function NoteWorkspace({
                 />
                 <div className="reference-meta">
                   <p><strong>已关联图片</strong> · {linkedImage.width} × {linkedImage.height}</p>
-                  <p>模型：{linkedImage.model}</p>
+                  <p>{imageOrigin(linkedImage)} · {linkedImage.model}</p>
+                  {linkedImage.review && <p>检查说明　{linkedImage.review}</p>}
                   <div className="reference-links">
                     <button className="plain-button" type="button" disabled={locked} onClick={() => onInspectImage(linkedImage.id)}>
                       查看图片与提示词

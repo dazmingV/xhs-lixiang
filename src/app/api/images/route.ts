@@ -2,7 +2,8 @@ import { lstat, readFile, readdir, mkdir, writeFile, rename, rm } from "node:fs/
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ImageRecord } from "@/lib/image-record";
-import { publicRemix, publicCreation } from "../../../lib/image-record.ts";
+import { inspectPng } from "../../../lib/png.ts";
+import { publicImageDetails, publicRemix, publicCreation } from "../../../lib/image-record.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -45,6 +46,7 @@ async function readRecord(id: string): Promise<ImageRecord> {
     || !record.reused.description.trim() || record.reused.description.length > 2000)) throw new Error("Invalid reuse metadata");
   // Return only public record fields, never arbitrary metadata or credentials.
   return {
+    ...publicImageDetails(record),
     id: record.id,
     createdAt: record.createdAt,
     model: record.model,
@@ -88,10 +90,8 @@ export async function GET(request: Request): Promise<Response> {
         throw new Error("Invalid image file");
       }
       const bytes = await readFile(imagePath);
-      if (bytes.length < 24 || !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
-        throw new Error("Invalid PNG image");
-      }
-      if (bytes.readUInt32BE(16) !== (reference?.width ?? record.width) || bytes.readUInt32BE(20) !== (reference?.height ?? record.height)) {
+      const { width, height } = await inspectPng(bytes);
+      if (width !== (reference?.width ?? record.width) || height !== (reference?.height ?? record.height)) {
         throw new Error("Image dimensions do not match record");
       }
       return new Response(new Uint8Array(bytes), {
@@ -110,11 +110,18 @@ export async function GET(request: Request): Promise<Response> {
       if (missing(error)) return json({ records: [] });
       throw error;
     }
-    const records = await Promise.all(entries
-      .filter((entry) => entry.isDirectory() && validId.test(entry.name))
-      .map((entry) => readRecord(entry.name)));
+    const records: ImageRecord[] = [];
+    const warnings: { id: string; reason: string }[] = [];
+    for (const { name: id } of entries) {
+      if (!validId.test(id)) continue;
+      try {
+        records.push(await readRecord(id));
+      } catch (error) {
+        warnings.push({ id, reason: missing(error) ? "记录缺失" : "记录损坏或不可读" });
+      }
+    }
     records.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-    return json({ records });
+    return json({ records, ...(warnings.length ? { warnings } : {}) });
   } catch (error) {
     if (missing(error)) return json({ error: "图片记录或文件不存在。" }, 404);
     return json({ error: "图片记录读取失败，请检查本地作品文件。" }, 500);

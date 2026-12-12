@@ -16,7 +16,7 @@ export default function Home() {
           <p className="eyebrow">用车日常 · 灵感随行</p>
           <h1 id="page-title">从一段感受，到一篇图文。</h1>
           <p className="intro-description">
-            写下真实经历生成并修改文案，或用描述与可选参考图创作配图；文案与图片均保存在本机。
+            手动写作或导入对话作品，选好配图后打包导出。文案与图片保存在本机。
           </p>
           <div className="status">
             <span className="status-dot" aria-hidden="true" />

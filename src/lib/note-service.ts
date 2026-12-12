@@ -1,3 +1,4 @@
+import { acquireNoteLock, LockConflict } from "./note-lock.ts";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -47,7 +48,7 @@ export async function notesReady() {
       providerConfigured: false,
       configStatus: "missing" as const,
       model,
-      note: "未检测到服务端魔搭凭据，请在启动服务时配置 MODELSCOPE_TOKEN_FILE 或 MODELSCOPE_API_KEY。仍可查看、手动编辑与复制已保存文案。",
+      note: "未检测到服务端魔搭凭据，请在启动服务时配置 MODELSCOPE_TOKEN_FILE 或 MODELSCOPE_API_KEY。仍可手动新建、编辑和导出作品。",
     };
   }
 }
@@ -112,12 +113,12 @@ function checkRevision(note: NoteRecord, revision?: number) {
 }
 
 async function commitNote(base: NoteRecord, proposed: NoteRecord, revision?: number, draft?: NoteVersion) {
-  const lock = path.join(noteDir(base.id), "write.lock");
+  let release;
   try {
-    await writeFile(lock, "", { flag: "wx" });
+    release = await acquireNoteLock(noteDir(base.id));
   } catch (cause) {
-    if (!hasCode(cause, ["EEXIST"])) throw cause;
-    const error = new NoteError("作品正在写入，请核对最新版本后再保存。", 409);
+    if (!(cause instanceof LockConflict)) throw cause;
+    const error = new NoteError(cause.message, 409);
     error.draft = draft;
     throw error;
   }
@@ -141,7 +142,7 @@ async function commitNote(base: NoteRecord, proposed: NoteRecord, revision?: num
     await atomicSaveExisting(proposed);
     return proposed;
   } finally {
-    await rm(lock, { force: true });
+    await release();
   }
 }
 
@@ -180,6 +181,71 @@ async function atomicCreateNew(record: NoteRecord): Promise<void> {
   }
 }
 
+export type LocalNote = {
+  id: string;
+  input?: Partial<NoteInput>;
+  titles: string[];
+  selectedTitleIndex?: number;
+  body: string;
+  topics?: string[];
+  imageIdea?: string;
+  clarifications?: string[];
+  imageWorkId?: string;
+};
+
+// No provider setup, prompting or model normalization on user-approved text.
+export async function createLocalNote(data: LocalNote, source: "manual" | "conversation") {
+  const id = data.id;
+  noteDir(id);
+  const index = data.selectedTitleIndex ?? 0;
+  if (!Array.isArray(data.titles) || !Number.isInteger(index) || typeof data.titles[index] !== "string"
+    || typeof data.body !== "string" || !data.body.trim()) {
+    throw new NoteError("请填写有效的标题和正文。");
+  }
+  const input = {
+    topic: data.input?.topic || data.titles[index],
+    feelings: data.input?.feelings ?? "",
+    vehicle: data.input?.vehicle ?? "",
+    style: data.input?.style ?? "",
+  };
+  const topics = data.topics ?? [];
+  if (!Array.isArray(topics) || topics.length > 10 ||
+      topics.some(t => typeof t !== "string" || !/^#?[^#\s]{1,30}$/u.test(t))) {
+    throw new NoteError("请提供至多 10 个有效话题，每个不超过 30 字。");
+  }
+  const now = new Date().toISOString();
+  const version: NoteVersion = {
+    id: randomUUID(), createdAt: now, source, titles: data.titles, selectedTitleIndex: index,
+    body: data.body, topics: normalizeTopics(topics), imageIdea: data.imageIdea ?? "",
+    clarifications: data.clarifications ?? [],
+  };
+  const record: NoteRecord = {
+    id, input, createdAt: now, updatedAt: now, versions: [version],
+    adoptedVersionId: version.id, imageWorkId: data.imageWorkId,
+  };
+  record.pairs = [snapshot(record)];
+  try { publicNoteRecord(record, id); }
+  catch { throw new NoteError("标题、正文、素材或图片编号格式无效或超过长度限制。"); }
+  if (data.imageWorkId) await verifyImage(data.imageWorkId);
+  try {
+    await atomicCreateNew(record);
+    return record;
+  } catch (error) {
+    if (!(error instanceof NoteError) || error.status !== 409) throw error;
+    const existing = await readNote(id);
+    const first = existing.versions[0];
+    const initial = existing.pairs?.[0];
+    if (!initial || initial.versionId !== first.id || initial.imageId !== (data.imageWorkId ?? null)
+      || first.source !== source || initial.titleIndex !== index
+      || JSON.stringify(input) !== JSON.stringify(existing.input)
+      || first.body !== version.body || first.imageIdea !== version.imageIdea
+      || JSON.stringify(first.titles) !== JSON.stringify(version.titles)
+      || JSON.stringify(first.topics) !== JSON.stringify(version.topics)
+      || JSON.stringify(first.clarifications) !== JSON.stringify(version.clarifications)) throw error;
+    return existing;
+  }
+}
+
 function validateInput(raw: Partial<NoteInput> | undefined): NoteInput {
   if (!raw || typeof raw !== "object") throw new NoteError("请填写主题与真实感受。", 400);
   const topic = typeof raw.topic === "string" ? raw.topic.trim() : "";
@@ -201,16 +267,17 @@ type ModelNoteDraft = {
   clarifications?: unknown;
 };
 
-function parseGeneratedDraft(raw: ModelNoteDraft) {
+function parseGeneratedDraft(raw: ModelNoteDraft, scope: NoteReviseScope = "all") {
   if (!raw || typeof raw !== "object") throw new NoteError("模型返回内容结构无效。", 502);
-  if (!Array.isArray(raw.titles) || raw.titles.length < 3) {
+  const requiredTitles = scope === "all" || scope === "title" ? 3 : 1;
+  if (!Array.isArray(raw.titles) || raw.titles.length < requiredTitles) {
     throw new NoteError("模型未返回 3 个完整标题候选，已有输入已保留。", 502);
   }
   const titles = raw.titles
-    .slice(0, 3)
+    .slice(0, requiredTitles === 3 ? 3 : 5)
     .map((item) => (typeof item === "string" ? normalizeTextTypography(item) : ""))
     .filter(Boolean);
-  if (titles.length < 3 || titles.some((t) => t.length > 200)) {
+  if (titles.length < requiredTitles || titles.some((t) => t.length > 200)) {
     throw new NoteError("模型返回的标题候选无效，已有输入已保留。", 502);
   }
   if (typeof raw.body !== "string" || !raw.body.trim() || raw.body.length > 8000) {
@@ -219,8 +286,8 @@ function parseGeneratedDraft(raw: ModelNoteDraft) {
   const body = normalizeTextTypography(raw.body);
   if (!Array.isArray(raw.topics)) throw new NoteError("模型未返回有效话题建议，已有输入已保留。", 502);
   const topics = normalizeTopics(raw.topics.filter((t): t is string => typeof t === "string"));
-  if (!topics.length) throw new NoteError("模型返回的话题建议为空，已有输入已保留。", 502);
-  if (typeof raw.imageIdea !== "string" || !raw.imageIdea.trim() || raw.imageIdea.length > 2000) {
+  if (!topics.length && (scope === "all" || scope === "topics")) throw new NoteError("模型返回的话题建议为空，已有输入已保留。", 502);
+  if (typeof raw.imageIdea !== "string" || (!raw.imageIdea.trim() && (scope === "all" || scope === "imageIdea")) || raw.imageIdea.length > 2000) {
     throw new NoteError("模型未返回有效配图方案，已有输入已保留。", 502);
   }
   const imageIdea = normalizeTextTypography(raw.imageIdea);
@@ -370,7 +437,7 @@ export async function reviseNote(
     imageIdea: scope === "all" || scope === "imageIdea" ? result.data.imageIdea : base.imageIdea,
     clarifications: Array.isArray(result.data.clarifications) ? result.data.clarifications : base.clarifications,
   };
-  const draft = parseGeneratedDraft(merged);
+  const draft = parseGeneratedDraft(merged, scope);
 
   const now = new Date().toISOString();
   const nextVersion: NoteVersion = {
@@ -409,19 +476,19 @@ export async function saveManualVersion(
   if (!Array.isArray(payload.titles) || payload.titles.length < 1 || payload.titles.length > 5) {
     throw new NoteError("请至少保留 1 个有效标题。", 400);
   }
-  const titles = payload.titles.map((t) => (typeof t === "string" ? normalizeTextTypography(t) : ""));
-  if (titles.some((t) => !t || t.length > 200)) {
+  const titles = payload.titles.map(t => typeof t === "string" ? t : "");
+  if (titles.some((t) => !t.trim() || t.length > 200)) {
     throw new NoteError("每个标题须为 1 至 200 字。", 400);
   }
   const selectedTitleIndex = payload.selectedTitleIndex;
   if (!Number.isInteger(selectedTitleIndex) || selectedTitleIndex < 0 || selectedTitleIndex >= titles.length) {
     throw new NoteError("选中的标题序号无效。", 400);
   }
-  const body = typeof payload.body === "string" ? normalizeTextTypography(payload.body) : "";
-  if (!body || body.length > 8000) throw new NoteError("正文须为 1 至 8000 字。", 400);
+  const body = typeof payload.body === "string" ? payload.body : "";
+  if (!body.trim() || body.length > 8000) throw new NoteError("正文须为 1 至 8000 字。", 400);
   if (!Array.isArray(payload.topics)) throw new NoteError("话题格式无效。", 400);
   const topics = normalizeTopics(payload.topics.filter((t): t is string => typeof t === "string"));
-  const imageIdea = typeof payload.imageIdea === "string" ? normalizeTextTypography(payload.imageIdea) : "";
+  const imageIdea = typeof payload.imageIdea === "string" ? payload.imageIdea : "";
   if (imageIdea.length > 2000) throw new NoteError("配图方案不能超过 2000 字。", 400);
   const currentAdopted = record.versions.find((v) => v.id === record.adoptedVersionId);
   const clarifications = Array.isArray(payload.clarifications)

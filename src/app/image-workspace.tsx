@@ -1,7 +1,9 @@
 "use client";
 
+import ImageWarnings, { type ImageWarning } from "./image-warnings";
+
 import { useEffect, useRef, useState } from "react";
-import { preparationVersion, type ImageRecord } from "@/lib/image-record";
+import { imageOrigin, preparationVersion, type ImageRecord } from "@/lib/image-record";
 import CreationForm, { type ProviderStatus } from "./creation-form";
 
 const SELECTED_KEY = "xhs_lixiang_selected_work_v1";
@@ -14,6 +16,7 @@ const ROLE_LABEL: Record<string, string> = {
 
 const SOURCE_LABEL: Record<string, string> = {
   upload: "用户上传",
+  generated: "历史生成图",
   catalog: "本地已核对实拍",
   "web-search": "在线检索并核对详情页",
 };
@@ -73,6 +76,7 @@ export default function ImageWorkspace({
 }) {
   const [records, setRecords] = useState<ImageRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [imageWarnings, setImageWarnings] = useState<ImageWarning[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [provider, setProvider] = useState<ProviderStatus>({
@@ -116,6 +120,7 @@ export default function ImageWorkspace({
   function selectRecord(id: string) {
     setReviewClosed(false);
     setPromptDraft(null);
+    window.history.replaceState(null, "", "?id=" + id);
     setSelectedId(id);
     setCopyMessage("");
     setImageFailed(false);
@@ -129,6 +134,7 @@ export default function ImageWorkspace({
     setRecords((current) => [record, ...current.filter((item) => item.id !== record.id)]);
     setReviewClosed(false);
     setPromptDraft(null);
+    window.history.replaceState(null, "", "?id=" + record.id);
     setSelectedId(record.id);
     setLoading(false);
     setError("");
@@ -185,6 +191,7 @@ export default function ImageWorkspace({
         const response = await fetch("/api/images", { cache: "no-store", signal: controller.signal });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "图片记录读取失败。");
+        setImageWarnings(data.warnings ?? []);
         const fetched: ImageRecord[] = data.records ?? [];
         setRecords((current) => [...current, ...fetched.filter((item) => !current.some((saved) => saved.id === item.id))]);
         setSelectedId((current) => {
@@ -192,7 +199,8 @@ export default function ImageWorkspace({
           const urlId = new URLSearchParams(window.location.search).get("id");
           let storedId: string | null = null;
           try { storedId = window.sessionStorage.getItem(SELECTED_KEY); } catch { /* Ignore */ }
-          const preferred = [urlId, storedId].find((candidate) => candidate && fetched.some((item) => item.id === candidate));
+          if (urlId !== null) return urlId;
+          const preferred = fetched.find(item => item.id === storedId)?.id;
           return preferred ?? fetched[0]?.id ?? null;
         });
       } catch (cause) {
@@ -336,14 +344,20 @@ export default function ImageWorkspace({
     }
   }
 
-  const form = <CreationForm provider={provider} incomingDescription={incomingDescription} onRecord={upsert} onChange={() => setReviewClosed(true)} />;
+  const form = <>
+    <CreationForm provider={provider} incomingDescription={incomingDescription} onRecord={upsert} onChange={() => setReviewClosed(true)} />
+    <ImageWarnings warnings={imageWarnings} />
+  </>;
   if (loading) return <>{form}<p className="workspace-message" role="status">正在读取图片记录……</p></>;
   if (error) return <>{form}<p className="workspace-message" role="alert">{error}</p></>;
-  if (!selected) return <>{form}<p className="workspace-message">还没有图片记录。输入画面描述（参考图可选）即可创建第一条记录。</p></>;
+  if (selectedId !== null && !selected) return <>{form}<p className="workspace-message" role="alert">
+    链接中的图片不存在或无法读取。 <a href="/?tab=images">返回图片列表</a>
+  </p></>;
+  if (!selected) return <>{form}<p className="workspace-message">{imageWarnings.length ? "暂无可读取的图片，请检查上方异常记录。" : "还没有图片记录。输入画面描述即可准备参考图。"}</p></>;
 
   const meta = promptMeta(selected);
   const canRegenerate = !!selected.creation
-    && selected.creation.references.length > 0
+    && selected.creation.references.some(ref => ref.role === "subject")
     && !["PREPARED", "PREPARING", "SUBMITTING", "PENDING"].includes(selected.creation.status);
 
   return (
@@ -391,6 +405,9 @@ export default function ImageWorkspace({
               />
             )}
           </div>
+          {hasResult && selected.creation && !canRegenerate && (
+            <p className="panel-description">缺少原始主体参考，不能直接复用。请在上方选择参考图后重新准备。</p>
+          )}
           {canRegenerate && (
             <div className="action-bar">
               <button
@@ -399,9 +416,9 @@ export default function ImageWorkspace({
                 disabled={acting || provider.state === "missing"}
                 onClick={regenerateCurrent}
               >
-                {acting ? "正在处理……" : "准备新版本（复用参考）"}
+                {acting ? "正在处理……" : "用魔搭准备新版本"}
               </button>
-              <p className="panel-description">沿用当前描述和参考图，核对后再生成。</p>
+              <p className="panel-description">沿用原参考快照和提示词，按魔搭模型重算尺寸。确认后才提交生图。</p>
             </div>
           )}
         </div>
@@ -413,6 +430,9 @@ export default function ImageWorkspace({
               {copying ? "复制中……" : "复制提示词"}
             </button>
           </div>
+          <p className="panel-description">来源　{imageOrigin(selected)} · {selected.model}</p>
+          {selected.sourceWorkId && <p className="panel-description">原作品　{selected.sourceWorkId}</p>}
+          {hasResult && <p className="config-note">检查说明　{selected.review || "尚未记录"}</p>}
           {selected.reused && (
             <div className="job-status">
               <p>沿用历史图片（来源 {selected.reused.sourceId.slice(0, 8)}），已另存为独立作品。本次未调用模型。</p>

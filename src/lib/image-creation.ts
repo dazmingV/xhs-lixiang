@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
+import { inspectPng } from "./png.ts";
 import type { ImageRecord } from "./image-record.ts";
 import { preparationVersion, publicCreation } from "./image-record.ts";
 import { imageEditModel, modelscopeToken, visionJSON, submitImageEdit, backgroundStatus, downloadBackground, ModelScopeRejection } from "./modelscope.ts";
@@ -98,7 +99,7 @@ export async function prepareCreation(id: string, description: string, upload?: 
     catch { throw new CreationError("请上传 12 MB 以内、宽高至少 256 像素的静态 PNG、JPEG 或 WebP。"); }
   }
   const record: ImageRecord = {
-    id, createdAt: new Date().toISOString(), model: imageEditModel, prompt: trimmed,
+    id, createdAt: new Date().toISOString(), source: "modelscope", model: imageEditModel, prompt: trimmed,
     width: normalizedUpload?.info.width ?? 1, height: normalizedUpload?.info.height ?? 1,
     parameters: { size: "模型默认", quality: "默认，真实参考图编辑" }, referenceImages: [],
     creation: { status: "PREPARING", description: trimmed, uploaded: !!upload, references: [], inputHash: hash },
@@ -162,6 +163,11 @@ export async function regenerateCreation(id: string, sourceId: string): Promise<
     throw new CreationError("该记录缺少已保存的参考快照，无法直接重新生成。", 422);
   }
   const referenceBytes = await readVerifiedReferences(sourceId, source);
+  const subjectIndex = sourceCreation.references.findIndex(ref => ref.role === "subject");
+  if (subjectIndex < 0) throw new CreationError("缺少主体参考，请重新选择参考图。", 422);
+  const subject = await inspectPng(referenceBytes[subjectIndex]).catch(() => {
+    throw new CreationError("主体参考已损坏，请重新选择参考图。", 422);
+  });
   let originalUpload: Buffer | undefined;
   const uploadPath = path.join(directory(sourceId), "upload.original");
   try {
@@ -177,10 +183,11 @@ export async function regenerateCreation(id: string, sourceId: string): Promise<
     id,
     createdAt: new Date().toISOString(),
     model: imageEditModel,
+    source: "modelscope",
     prompt: source.prompt,
     width: sourceCreation.references[0].width,
     height: sourceCreation.references[0].height,
-    parameters: { size: source.parameters.size, quality: source.parameters.quality },
+    parameters: { size: selectEditSize(subject.width, subject.height), quality: "默认，真实参考图编辑" },
     referenceImages: [...source.referenceImages],
     creation: {
       status: "PREPARED",

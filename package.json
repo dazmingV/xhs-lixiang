@@ -5,6 +5,8 @@
   "type": "module",
   "description": "个人使用的小红书理想车主写作助手",
   "scripts": {
+    "import:work": "node scripts/import-work.mjs",
+    "test:import": "node --test tests/import-work.test.mjs",
     "dev": "next dev --hostname 127.0.0.1 --port 3217",
     "build": "next build",
     "start": "next start --hostname 127.0.0.1 --port 3217",

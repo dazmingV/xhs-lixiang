@@ -1,4 +1,4 @@
-import { restorePair, adoptVersion, generateNote, linkNoteImage, listNotes, NoteError, notesReady, readNote, reviseNote, saveManualVersion } from "../../../lib/note-service.ts";
+import { createLocalNote, restorePair, adoptVersion, generateNote, linkNoteImage, listNotes, NoteError, notesReady, readNote, reviseNote, saveManualVersion } from "../../../lib/note-service.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -44,6 +44,9 @@ export async function POST(request: Request) {
   if (!data || typeof data !== "object") return json({ error: "请求参数无效。" }, 400);
 
   try {
+    if (data.action === "create") {
+      return json({ note: await createLocalNote(data, "manual") }, 201);
+    }
     if (data.action === "generate") {
       const note = await generateNote(data.input, typeof data.id === "string" ? data.id : undefined);
       return json({ note }, 201);

@@ -1,3 +1,4 @@
+import sharp from "sharp";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -17,7 +18,7 @@ after(async () => {
 const idA = "11111111-1111-4111-8111-111111111111";
 const idB = "22222222-2222-4222-8222-222222222222";
 const idC = "33333333-3333-4333-8333-333333333333";
-const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XoZwAAAAASUVORK5CYII=", "base64");
+const png = await sharp({ create: { width: 1, height: 1, channels: 3, background: "#384f39" } }).png().toBuffer();
 const record = (id, overrides = {}) => ({
   id, createdAt: "2026-12-10T00:00:00Z", model: "test/model",
   prompt: "  灰色车辆，湖边，自然光。\n保留完整提示词与换行。  ",
@@ -83,6 +84,9 @@ test("missing images do not make a saved prompt inaccessible", async () => {
 test("corrupt records return a safe error without local paths", async () => {
   await create(idC);
   await writeFile(path.join(directory(idC), "record.json"), "{broken");
+  const list = await (await GET(request())).json();
+  assert.deepEqual(list.records.map(item => item.id), [idB, idA]);
+  assert.equal(list.warnings[0].id, idC);
   const response = await GET(request(`?id=${idC}`));
   assert.equal(response.status, 500);
   const text = await response.text();
@@ -101,4 +105,12 @@ test("image symlinks and mismatched image dimensions are rejected", async () => 
   await writeFile(imagePath, await readFile(outside));
   await writeFile(path.join(directory(idC), "record.json"), JSON.stringify(record(idC, { width: 2 })));
   assert.equal((await GET(request(`?id=${idC}&file=1`))).status, 500);
+});
+
+
+test("a PNG with intact header but damaged pixels cannot be downloaded", async () => {
+  const damaged = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XoZwAAAAASUVORK5CYII=", "base64");
+  await writeFile(path.join(directory(idA), "image.png"), damaged);
+  const response = await GET(request(`?id=${idA}&file=1`));
+  assert.equal(response.status, 500);
 });

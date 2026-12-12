@@ -305,3 +305,49 @@ test("a write exceeding the readable file limit preserves the last good record",
   assert.equal(res.status, 409);
   assert.equal(await readFile(file, "utf8"), json);
 });
+
+test("live owner is protected and a crashed writer permits only one recovery at the old revision", async () => {
+  const { spawn } = await import("node:child_process");
+  const { once } = await import("node:events");
+  const note = await freshNote();
+  const folder = path.join("data/notes", note.id);
+  const module = pathToFileURL(path.join(project, "src/lib/note-lock.ts")).href;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { acquireNoteLock } from "${module}";
+    await acquireNoteLock("${folder}");
+    process.stdout.write("locked");
+    setInterval(() => {}, 1000);
+  `]);
+  const exit = once(child, "exit");
+  const save = body => POST(post({ ...note.versions[0], action: "save", id: note.id, revision: 1, body }));
+  try {
+    await Promise.race([once(child.stdout, "data"), exit.then(() => { throw Error("child failed"); })]);
+    assert.equal((await save("锁定")).status, 409);
+  } finally {
+    child.kill("SIGKILL");
+    await exit;
+  }
+  const results = await Promise.all([save("恢复甲"), save("恢复乙")]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  const current = JSON.parse(await readFile(path.join(folder, "record.json")));
+  assert.equal(current.versions.length, 2);
+  assert.equal(current.versions[1].body, results[0].ok ? "恢复甲" : "恢复乙");
+});
+
+test("legacy lock and replacement lock are not removed by an unrelated writer", async () => {
+  const { acquireNoteLock } = await load("src/lib/note-lock.ts");
+  const { rename } = await import("node:fs/promises");
+  const n = await freshNote();
+  const folder = path.join("data/notes", n.id), lock = path.join(folder, "write.lock");
+  const old = await acquireNoteLock(folder);
+  await rename(lock, lock + ".old");
+  const current = await acquireNoteLock(folder);
+  await old();
+  await assert.rejects(acquireNoteLock(folder), /正在写入/);
+  await current();
+  await writeFile(lock, "");
+  const response = await POST(post({ action: "link-image", id: n.id, imageWorkId: null }));
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).error, /归属/);
+  assert.equal(await readFile(lock, "utf8"), "");
+});

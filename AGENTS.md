@@ -2,13 +2,13 @@
 
 ## 项目定位
 
-个人使用的小红书理想车主写作助手，计划支持文案生成、图片生成与图文作品保存、导出。使用 Next.js App Router、React、TypeScript 与 npm。
+个人使用的小红书理想车主写作助手，支持文案生成、图片生成与图文作品保存、导出。使用 Next.js App Router、React、TypeScript 与 npm。
 
 ## 核心目录
 
 - `src/app/`：页面、样式与服务端路由。
 - `src/lib/`：图片记录、场景提示词、本地主体分离与合成、魔搭调用和任务存储。
-- `scripts/`：本地抠图模型的安装与校验。
+- `scripts/`：本地作品导入、抠图模型安装与校验。
 - `docs/`：现行产品与架构文档。
 - `workflows/`：项目专属的创作流程、内容规则与开发验收约定。
 - `data/`：私人作品目录；图片记录独立保存在 `data/works/<id>/`，不入 Git，不放入公开静态目录。
@@ -24,6 +24,7 @@
 ## 工作流入口
 
 - 创作、改稿或制作图片前，读取 [创作工作流](workflows/README.md) 与 [内容规则](workflows/content-rules.md)。
+- 保存或导出对话作品时，按[对话作品入库与交付工作流](workflows/conversation-library.md)准备清单、导入并回读。
 - 开发、修复或验证功能前，读取 [开发与验收规则](workflows/development.md)，按需核对架构与当前进度。
 - 文档约束当前对话中的 AI，不代表网页自动化、工具自动发现或真实业务验收已完成；不扩大当前任务授权。
 
@@ -51,6 +52,7 @@ npm ci
 npm run setup:matting
 npm run dev
 npm run typecheck
+npm run test:import
 npm run test:images
 npm run test:remix
 npm run build

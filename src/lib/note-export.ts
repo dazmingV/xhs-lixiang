@@ -1,7 +1,8 @@
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { ImageRecord } from "./image-record.ts";
-import { publicCreation, publicRemix } from "./image-record.ts";
+import { inspectPng } from "./png.ts";
+import { publicImageDetails, imageOrigin, publicCreation, publicRemix } from "./image-record.ts";
 import { isUuid, type NoteRecord, type NoteVersion } from "./note-record.ts";
 import { normalizeTopics } from "./note-typography.ts";
 import { createZipBuffer } from "./zip.ts";
@@ -15,7 +16,6 @@ export class ExportError extends Error {
 }
 
 const worksRoot = () => path.join(process.cwd(), "data", "works");
-const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
 function isMissing(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
@@ -43,11 +43,14 @@ export async function readVerifiedImageWork(imageId: string): Promise<{ record: 
       || typeof raw.width !== "number" || !Number.isInteger(raw.width) || raw.width <= 0
       || typeof raw.height !== "number" || !Number.isInteger(raw.height) || raw.height <= 0
       || typeof raw.parameters?.size !== "string" || typeof raw.parameters?.quality !== "string"
-      || !Array.isArray(raw.referenceImages)
+      || !Array.isArray(raw.referenceImages) || !raw.referenceImages.every(item => typeof item === "string")
+      || (raw.reused !== undefined && (!isUuid(raw.reused?.sourceId) || typeof raw.reused.description !== "string"
+        || !raw.reused.description.trim() || raw.reused.description.length > 2000))
     ) {
       throw new ExportError("图片记录元数据损坏。", 500);
     }
     record = {
+      ...publicImageDetails(raw as ImageRecord),
       id: raw.id,
       createdAt: raw.createdAt,
       model: raw.model,
@@ -55,7 +58,7 @@ export async function readVerifiedImageWork(imageId: string): Promise<{ record: 
       width: raw.width,
       height: raw.height,
       parameters: { size: raw.parameters.size, quality: raw.parameters.quality },
-      referenceImages: raw.referenceImages.filter((item): item is string => typeof item === "string"),
+      referenceImages: raw.referenceImages,
       ...(raw.reused ? { reused: raw.reused } : {}),
       ...(raw.remix ? { remix: publicRemix(raw.remix) } : {}),
       ...(raw.creation ? { creation: publicCreation(raw.creation) } : {}),
@@ -84,12 +87,8 @@ export async function readVerifiedImageWork(imageId: string): Promise<{ record: 
     throw new ExportError("关联的图片文件读取失败。", 500);
   }
 
-  if (
-    imageBytes.length < 24
-    || !imageBytes.subarray(0, 8).equals(PNG_MAGIC)
-    || imageBytes.readUInt32BE(16) !== record.width
-    || imageBytes.readUInt32BE(20) !== record.height
-  ) {
+  const size = await inspectPng(imageBytes).catch(() => null);
+  if (!size || size.width !== record.width || size.height !== record.height) {
     throw new ExportError("图片文件损坏或尺寸与记录不符，未导出。", 500);
   }
 
@@ -109,12 +108,14 @@ export function buildImagePromptMarkdown(image: ImageRecord): string {
     "# 图片生成与参考信息",
     "",
     `- 图片编号：${image.id}`,
+    `- 生成来源：${imageOrigin(image)}`,
     `- 生成模型：${image.model}`,
     `- 输出尺寸：${image.width} × ${image.height}`,
     `- 生成参数：尺寸 ${image.parameters.size}；质量 ${image.parameters.quality}`,
     `- 参考图片：${image.referenceImages.length ? image.referenceImages.join("、") : "无（文生图）"}`,
   ];
 
+  if (image.sourceWorkId) lines.push(`- 原作品编号：${image.sourceWorkId}`);
   if (image.reused) {
     lines.push(`- 作品来源：沿用历史图片 ${image.reused.sourceId}`);
     lines.push(`- 作品说明：${image.reused.description}`);

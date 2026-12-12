@@ -1,4 +1,4 @@
-export type NoteVersionSource = "generate" | "revise" | "manual";
+export type NoteVersionSource = "generate" | "revise" | "manual" | "conversation";
 export type NoteReviseScope = "all" | "title" | "body" | "topics" | "imageIdea";
 
 export type NoteInput = {
@@ -43,7 +43,7 @@ export type NoteRecord = {
 };
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const validSources = new Set<NoteVersionSource>(["generate", "revise", "manual"]);
+const validSources = new Set<NoteVersionSource>(["generate", "revise", "manual", "conversation"]);
 const validScopes = new Set<NoteReviseScope>(["all", "title", "body", "topics", "imageIdea"]);
 
 export function isUuid(value: unknown): value is string {
@@ -59,7 +59,7 @@ export function publicNoteRecord(value: unknown, expectedId: string): NoteRecord
     || typeof data.updatedAt !== "string" || !Number.isFinite(Date.parse(data.updatedAt))
     || !data.input || typeof data.input !== "object"
     || typeof data.input.topic !== "string" || !data.input.topic.trim() || data.input.topic.length > 300
-    || typeof data.input.feelings !== "string" || !data.input.feelings.trim() || data.input.feelings.length > 2000
+    || typeof data.input.feelings !== "string" || data.input.feelings.length > 2000
     || typeof data.input.vehicle !== "string" || data.input.vehicle.length > 300
     || typeof data.input.style !== "string" || data.input.style.length > 300
     || !isUuid(data.adoptedVersionId)
