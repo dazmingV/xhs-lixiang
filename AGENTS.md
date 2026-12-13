@@ -24,6 +24,7 @@
 ## 工作流入口
 
 - 创作、改稿或制作图片前，读取 [创作工作流](workflows/README.md) 与 [内容规则](workflows/content-rules.md)。
+- 理想汽车活动、实拍选片或优化时，读取[实拍选片、优化与交付工作流](workflows/activity-photos.md)，区分原件、非生成式调整与 AI 重绘。
 - 保存或导出对话作品时，按[对话作品入库与交付工作流](workflows/conversation-library.md)准备清单、导入并回读。
 - 开发、修复或验证功能前，读取 [开发与验收规则](workflows/development.md)，按需核对架构与当前进度。
 - 文档约束当前对话中的 AI，不代表网页自动化、工具自动发现或真实业务验收已完成；不扩大当前任务授权。

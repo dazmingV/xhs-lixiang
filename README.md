@@ -90,6 +90,8 @@ npm start
 
 ## 相关文档
 
+- [理想汽车活动实拍工作流](workflows/activity-photos.md) 用于对话选片、同角度比较、补拍建议和发帖前核对。
+- [G06 实拍优化与活动图文 Goal 计划](docs/plans/2026-12-13-g06-activity-photos.md) 记录待开发的素材库、多图导出与活动预检。当前工作台仍为单图搭配。
 - [G05 对话创作与作品管理开发计划](docs/plans/2026-12-13-g05-conversation-library.md) 包含三个开发批次与九项本地验收结果。
 - [对话作品入库与交付工作流](workflows/conversation-library.md) 说明不同交付范围、入库步骤、失败恢复与核对方法。
 
