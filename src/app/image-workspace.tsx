@@ -75,6 +75,7 @@ export default function ImageWorkspace({
   focusImage?: { id: string; seq: number };
 }) {
   const [records, setRecords] = useState<ImageRecord[]>([]);
+  const [generateMode, setGenerateMode] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [imageWarnings, setImageWarnings] = useState<ImageWarning[]>([]);
   const [loading, setLoading] = useState(true);
@@ -157,6 +158,7 @@ export default function ImageWorkspace({
   }, [focusImage]);
 
   useEffect(() => {
+    if (!generateMode) return;
     const controller = new AbortController();
     async function loadProvider() {
       try {
@@ -182,7 +184,7 @@ export default function ImageWorkspace({
     }
     void loadProvider();
     return () => controller.abort();
-  }, []);
+  }, [generateMode]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -215,7 +217,7 @@ export default function ImageWorkspace({
   }, []);
 
   useEffect(() => {
-    if (!selectedId || !["PREPARING", "SUBMITTING", "PENDING"].includes(status ?? "")) return;
+    if (!generateMode || !selectedId || !["PREPARING", "SUBMITTING", "PENDING"].includes(status ?? "")) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>, count = 0;
     async function query() {
@@ -234,7 +236,7 @@ export default function ImageWorkspace({
     }
     timer = setTimeout(query, 1500);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [selectedId, status, selected?.creation]);
+  }, [generateMode, selectedId, status, selected?.creation]);
 
   async function pollCurrentTask() {
     if (!selected || acting) return;
@@ -253,7 +255,7 @@ export default function ImageWorkspace({
   }
 
   async function submitPreparedTask() {
-    if (!selected?.creation || selected.creation.status !== "PREPARED" || acting || reviewClosed) return;
+    if (!generateMode || !selected?.creation || selected.creation.status !== "PREPARED" || acting || reviewClosed) return;
     setActing(true);
     setJobMessage("正在提交当前已准备的任务（1 张）……");
     try {
@@ -273,7 +275,7 @@ export default function ImageWorkspace({
   }
 
   async function regenerateCurrent() {
-    if (!selected?.creation || !selected.creation.references.length || acting) return;
+    if (!generateMode || !selected?.creation || !selected.creation.references.length || acting) return;
     if (provider.state === "missing") {
       setJobMessage("未配置服务端魔搭凭据，无法提交重新生成。");
       return;
@@ -345,7 +347,8 @@ export default function ImageWorkspace({
   }
 
   const form = <>
-    <CreationForm provider={provider} incomingDescription={incomingDescription} onRecord={upsert} onChange={() => setReviewClosed(true)} />
+    <CreationForm provider={provider} incomingDescription={incomingDescription} onRecord={upsert}
+      generateMode={generateMode} onModeChange={setGenerateMode} onChange={() => setReviewClosed(true)} />
     <ImageWarnings warnings={imageWarnings} />
   </>;
   if (loading) return <>{form}<p className="workspace-message" role="status">正在读取图片记录……</p></>;
@@ -353,7 +356,7 @@ export default function ImageWorkspace({
   if (selectedId !== null && !selected) return <>{form}<p className="workspace-message" role="alert">
     链接中的图片不存在或无法读取。 <a href="/?tab=images">返回图片列表</a>
   </p></>;
-  if (!selected) return <>{form}<p className="workspace-message">{imageWarnings.length ? "暂无可读取的图片，请检查上方异常记录。" : "还没有图片记录。输入画面描述即可准备参考图。"}</p></>;
+  if (!selected) return <>{form}<p className="workspace-message">{imageWarnings.length ? "暂无可读取的图片，请检查上方异常记录。" : "还没有已保存的图片。"}</p></>;
 
   const meta = promptMeta(selected);
   const canRegenerate = !!selected.creation
@@ -405,10 +408,10 @@ export default function ImageWorkspace({
               />
             )}
           </div>
-          {hasResult && selected.creation && !canRegenerate && (
+          {generateMode && hasResult && selected.creation && !canRegenerate && (
             <p className="panel-description">缺少原始主体参考，不能直接复用。请在上方选择参考图后重新准备。</p>
           )}
-          {canRegenerate && (
+          {generateMode && canRegenerate && (
             <div className="action-bar">
               <button
                 className="plain-button"
@@ -459,7 +462,7 @@ export default function ImageWorkspace({
                 <p>版本来源：重新生成自版本 {selected.creation.regeneratedFrom.slice(0, 8)}（复用其参考快照）</p>
               )}
               <div className="status-actions">
-                {["PREPARING", "SUBMITTING", "PENDING"].includes(status) && (
+                {generateMode && ["PREPARING", "SUBMITTING", "PENDING"].includes(status) && (
                   <button className="plain-button" type="button" disabled={acting} onClick={pollCurrentTask}>
                     {acting ? "正在查询……" : "继续查询同一任务"}
                   </button>
@@ -471,14 +474,16 @@ export default function ImageWorkspace({
             </div>
           )}
           {selected.creation && <p className="panel-description">画面描述：{selected.creation.description}</p>}
-          <p className="panel-description">{meta.note}</p>
+          <p className="panel-description">{!generateMode && (prepared || ["PREPARING", "SUBMITTING", "PENDING"].includes(status ?? ""))
+            ? "当前只查看历史记录。切换到「生成图片」可继续核对或查询原任务。"
+            : meta.note}</p>
           <textarea
             className="prompt-text"
             aria-label={meta.heading}
             value={promptText}
             maxLength={6000}
             onChange={event => { setPromptDraft(event.target.value); setCopyMessage(""); }}
-            readOnly={!prepared || acting || reviewClosed}
+            readOnly={!generateMode || !prepared || acting || reviewClosed}
             rows={7}
             spellCheck={false}
           />
@@ -535,7 +540,7 @@ export default function ImageWorkspace({
             <div><dt>生成参数</dt><dd>尺寸：{selected.parameters.size}；质量：{selected.parameters.quality}</dd></div>
             <div><dt>参考图片</dt><dd>{selected.referenceImages.length ? selected.referenceImages.join("、") : "无，本次为文生图"}</dd></div>
           </dl>
-          {prepared && (reviewClosed ? (
+          {generateMode && prepared && (reviewClosed ? (
             <p className="panel-description">当前确认已取消。修改描述或参考后请重新准备，也可以从历史记录选择原任务重新核对。</p>
           ) : (
             <div className="action-bar">

@@ -24,6 +24,7 @@
 ## 工作流入口
 
 - 创作、改稿或制作图片前，读取 [创作工作流](workflows/README.md) 与 [内容规则](workflows/content-rules.md)。
+- 配图默认只给 6 份各自完整、取景不同的提示词。仅当用户明确要求实际出图或重绘时才调用生图工具，6 份提示词不代表授权生成 6 张图。
 - 理想汽车活动、实拍选片或优化时，读取[实拍选片、优化与交付工作流](workflows/activity-photos.md)，区分原件、非生成式调整与 AI 重绘。
 - 保存或导出对话作品时，按[对话作品入库与交付工作流](workflows/conversation-library.md)准备清单、导入并回读。
 - 开发、修复或验证功能前，读取 [开发与验收规则](workflows/development.md)，按需核对架构与当前进度。
