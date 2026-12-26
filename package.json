@@ -5,35 +5,11 @@
   "type": "module",
   "description": "个人使用的小红书理想车主写作助手",
   "scripts": {
-    "import:work": "node scripts/import-work.mjs",
-    "test:import": "node --test tests/import-work.test.mjs",
-    "dev": "next dev --hostname 127.0.0.1 --port 3217",
-    "build": "next build",
-    "start": "next start --hostname 127.0.0.1 --port 3217",
-    "typecheck": "next typegen && tsc --noEmit",
-    "test:images": "node --test tests/image-records.test.mjs",
-    "test:reuse": "node --test tests/image-reuse.test.mjs",
-    "test:creation": "node --test tests/image-creation.test.mjs",
-    "test:notes": "node --test tests/notes.test.mjs",
-    "test:export": "node --test tests/note-export.test.mjs",
-    "test:remix": "node --test tests/scene-remix.test.mjs",
-    "setup:matting": "node scripts/setup-matting.mjs"
+    "export:note": "node scripts/export-note.mjs",
+    "test:md": "node --test tests/markdown-note.test.mjs"
   },
   "engines": {
     "node": ">=24 <25",
     "npm": ">=11 <12"
-  },
-  "dependencies": {
-    "next": "16.5.1",
-    "onnxruntime-web": "1.31.1",
-    "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "sharp": "0.35.6"
-  },
-  "devDependencies": {
-    "@types/node": "24.19.5",
-    "@types/react": "19.3.3",
-    "@types/react-dom": "19.3.0",
-    "typescript": "5.9.3"
   }
 }

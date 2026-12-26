@@ -1,6 +1,6 @@
 # 对话作品入库与交付工作流
 
-适用于本项目的图片、文案和完整图文。先读[创作流程](README.md)与[内容规则](content-rules.md)。开发范围及验收编号见 [G05 计划](../docs/plans/2026-12-13-g05-conversation-library.md)。
+适用于本项目的图片、文案和完整图文。先读[创作流程](../../workflows/README.md)与[内容规则](../../workflows/content-rules.md)。开发范围及验收编号见 [G05 计划](2026-12-13-g05-conversation-library.md)。
 
 ## 选择交付方式
 

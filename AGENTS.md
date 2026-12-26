@@ -1,66 +1,28 @@
 # xhs-lixiang 项目规范
 
-## 项目定位
+个人使用的小红书理想车主写作助手。**无页面、不生图、不打压缩包**。用户给出一个主题或一段话，对话中的 AI 写稿，每篇交付一份可复制的 Markdown 文件。
 
-个人使用的小红书理想车主写作助手，支持文案生成、图片生成与图文作品保存、导出。使用 Next.js App Router、React、TypeScript 与 npm。
+## 入口与目录
 
-## 核心目录
+- 创作或改稿先读[创作工作流](workflows/README.md)和[内容规则](workflows/content-rules.md)。按需核对[车型资料](docs/product/li-l6-2025-max-reference.md)。
+- [README](README.md) 说明用法，[架构](docs/architecture.md)定义输入和交付格式，[进度](ROADMAP.md)记录验证与待确认事项。
+- `scripts/export-note.mjs` 是主入口，`scripts/lib/markdown-note.mjs` 负责排版、渲染、检查和保存。`tests/markdown-note.test.mjs` 在隔离目录验证两种命令模式。
+- `data/exports/` 存私人稿件，`data/references/` 存静态参考。私人文件不入 Git。`.tmp/` 仅放临时工作产物，运行时无需该目录。
 
-- `src/app/`：页面、样式与服务端路由。
-- `src/lib/`：图片记录、场景提示词、本地主体分离与合成、魔搭调用和任务存储。
-- `scripts/`：本地作品导入、抠图模型安装与校验。
-- `docs/`：现行产品与架构文档。
-- `workflows/`：项目专属的创作流程、内容规则与开发验收约定。
-- `data/`：私人作品目录；图片记录独立保存在 `data/works/<id>/`，不入 Git，不放入公开静态目录。
-- `tests/`：使用隔离临时目录的定向接口测试。
-- `.tmp/`：按需创建的临时验证产物，不入 Git，运行时不得依赖。
+## 创作与交付
 
-## 文档入口
+每篇依次写标题、正文与话题、配图提示词。默认 1 个推荐标题、2 个备选标题、1 篇正文、3 至 10 个话题和 6 份独立中文提示词。按用户指定数量调整。优先取景不同的外观全车照。假设和待确认事项放在文末单独一节。
 
-- `README.md`：当前可用能力与运行方法。
-- `ROADMAP.md`：当前进度、待确认事项与验证结果。
-- `docs/architecture.md`：MVP 产品范围、技术方案与验收标准。
+不编造个人经历或未核实的车辆配置。只交付文字，不调用图片模型、不上传素材、不替用户发布。改稿保留用户已确认的内容，另存版本，禁止覆盖旧稿。落盘后执行 `--check`，回读全文再给可点击的绝对路径链接。
 
-## 工作流入口
+## 开发与验证
 
-- 创作、改稿或制作图片前，读取 [创作工作流](workflows/README.md) 与 [内容规则](workflows/content-rules.md)。
-- 每次对话创作或改稿，按创作工作流将每篇的标题、正文与话题、配图方案和完整提示词合并为一份 Markdown 文件，回读后提供可点击链接。仅要求部分内容时只收录指定内容。
-- 配图默认只给 6 份各自完整、取景不同的提示词。仅当用户明确要求实际出图或重绘时才调用生图工具，6 份提示词不代表授权生成 6 张图。
-- 对话配图优先用外观全车照，封面和内页都让车辆在缩略图里清晰醒目。用户指定内饰或主题确需展示车内时再安排内饰镜头。
-- 理想汽车活动、实拍选片或优化时，读取[实拍选片、优化与交付工作流](workflows/activity-photos.md)，区分原件、非生成式调整与 AI 重绘。
-- 作品入库或从工作台导出时，按[对话作品入库与交付工作流](workflows/conversation-library.md)操作。单独交付 Markdown 文件无需入库。
-- 开发、修复或验证功能前，读取 [开发与验收规则](workflows/development.md)，按需核对架构与当前进度。
-- 文档约束当前对话中的 AI，不代表网页自动化、工具自动发现或真实业务验收已完成；不扩大当前任务授权。
-
-## 工程约定
-
-- 使用 npm 与 `package-lock.json`，沿用 App Router 和原生 CSS，按需添加依赖。
-- 首版保持单人、单机、本地存储。文案、改稿和图片关联保存在 `data/notes/<id>/`，支持 ZIP 导出。图片创作使用描述与可选参考图，支持历史图片另存，保留旧换景接口与历史读取。
-- 抠图模型通过 `npm run setup:matting` 安装至 `data/models/`；使用 `onnxruntime-web` 单线程 WASM，避免本机 x64 环境缺少原生推理二进制。旧背景接口只接收文字；整图编辑准备时向魔搭发送描述和可选上传图缩略图做分析，用户确认后才提交参考图和提示词生图，页面须分别说明。沿用旧图另存不调用模型。
-- 背景实际提交提示词与跨平台复刻指令分别记录。生成锁避免重复提交；结果未知不自动重发，继续查询只针对原任务。
-- 开发与生产预览默认监听 `127.0.0.1:3217`。
-- 页面只呈现真实实现的状态；初始化页面不代表生成能力已经可用。
-- `next.config.ts` 关闭框架自动追加 Agent 规则与升级指令，避免启动服务改写本文件。
-
-## 项目红线
-
-- 图片预览与导出不自动叠加“AI 生成”文字、角标或水印。
-- 不编造个人用车经历；车辆参数与图片细节须按架构文档核对。
-- 不把真实凭据、私人素材或作品写入 Git；模型凭据只由服务端使用。
-- 未接入模型时，不以模拟文案、占位图片或接口成功冒充真实生成。
-
-## 常用命令
+使用 Node.js 24 标准库和 npm。新工具零第三方依赖，禁止依赖旧代码、网络、凭据或私人素材。开发前读[架构](docs/architecture.md)，相关行为改动同步补充正常、无效输入和失败路径测试。测试输出显式指定隔离目录。
 
 ```bash
-npm ci
-npm run setup:matting
-npm run dev
-npm run typecheck
-npm run test:import
-npm run test:images
-npm run test:remix
-npm run build
-npm start
+npm run export:note -- --input draft.json
+npm run export:note -- --check path/to/note.md
+npm run test:md
 ```
 
-类型检查与构建只验证工程状态。生成能力接入后，必须另行验证真实模型调用、作品保存与导出；视觉变更须实际渲染并读取画面。
+旧版计划和工作流存放在 `docs/archive/`。`workflows/development.md` 仅记录旧版验收方法。开发和交付按现行架构与[纯 Markdown 交付计划](docs/plans/2026-12-20-markdown-only-goal.md)执行。
